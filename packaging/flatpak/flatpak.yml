@@ -106,5 +106,10 @@ modules:
       - install -D -m 755 ./doom1.wad -t /app/bin/
     sources:
       - type: dir
-        path: ./
+        path: ../../
+        skip:
+          - .git
+          - target
+          - vendor
+          - .flatpak-builder
       - generated-sources.json
