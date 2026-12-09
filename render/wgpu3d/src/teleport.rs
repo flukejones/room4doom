@@ -7,7 +7,7 @@
 use std::slice;
 
 use bytemuck::cast_slice;
-use math::{TELEPORT_GRAVITY, TELEPORT_SPEED};
+use math::{TELEPORT_GRAVITY, TELEPORT_SPEED, TELEPORT_VERTICAL_SCALE};
 use render_common::TeleportView;
 
 use crate::scene::{DEPTH_FORMAT, SCENE_FORMAT};
@@ -45,7 +45,12 @@ impl From<&TeleportView> for TeleportUniform {
             origin: [ox, oy, oz, view.flight_time],
             dir: [dx, dy, dz, TELEPORT_SPEED],
             landing: [lx, ly, lz, f32::from(u8::from(view.valid))],
-            shape: [TELEPORT_GRAVITY, ARC_HALF_WIDTH, RING_RADIUS, 0.0],
+            shape: [
+                TELEPORT_GRAVITY,
+                ARC_HALF_WIDTH,
+                RING_RADIUS,
+                TELEPORT_VERTICAL_SCALE,
+            ],
         }
     }
 }

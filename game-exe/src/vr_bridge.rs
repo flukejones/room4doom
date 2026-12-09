@@ -21,7 +21,9 @@ use render_common::{
 use vr::{ControllerState, HandJoints, Pose};
 
 use crate::cheats::Cheats;
-use crate::config::{DashDistance, Locomotion, PanelConfig, UserConfig, WarpActivation, WarpStyle};
+use crate::config::{
+    DashDistance, Locomotion, PanelConfig, UserConfig, VrConfig, WarpActivation, WarpStyle,
+};
 use crate::d_main::input_responder;
 
 /// Panel distances are config'd in whole centimetres; the display wants metres.
@@ -37,7 +39,8 @@ const WARP_STICK_RELEASE: f32 = 0.25;
 
 #[derive(Clone, Copy)]
 enum WarpSignal {
-    Activate,
+    Aim,
+    Dash,
     Hold,
     Release,
     Cancel,
@@ -66,9 +69,9 @@ impl WarpGesture {
             self.aiming = false;
             self.mode = mode;
         }
-        let Some((style, _)) = mode else {
+        if mode.is_none() {
             return WarpEvent::None;
-        };
+        }
         match signal {
             WarpSignal::Cancel => {
                 self.armed = false;
@@ -83,17 +86,16 @@ impl WarpGesture {
                     WarpEvent::None
                 }
             }
-            WarpSignal::Activate if self.armed => match style {
-                WarpStyle::Aim => {
-                    self.aiming = true;
-                    WarpEvent::Aim
-                }
-                WarpStyle::Dash => {
-                    self.armed = false;
-                    WarpEvent::Dash
-                }
-            },
-            WarpSignal::Hold | WarpSignal::Activate => {
+            WarpSignal::Aim if self.armed => {
+                self.aiming = true;
+                WarpEvent::Aim
+            }
+            WarpSignal::Dash if self.armed => {
+                self.armed = false;
+                self.aiming = false;
+                WarpEvent::Dash
+            }
+            WarpSignal::Hold | WarpSignal::Aim | WarpSignal::Dash => {
                 if self.aiming {
                     WarpEvent::Aim
                 } else {
@@ -105,12 +107,19 @@ impl WarpGesture {
 }
 
 fn stick_signal([x, y]: [f32; 2], directional: bool) -> WarpSignal {
+    if !x.is_finite() || !y.is_finite() {
+        return WarpSignal::Cancel;
+    }
     let length = x.hypot(y);
     if length < WARP_STICK_RELEASE {
         WarpSignal::Release
     } else if directional || (y > 0.0 && y >= x.abs()) {
         if length >= WARP_STICK_PRESS {
-            WarpSignal::Activate
+            if directional {
+                WarpSignal::Dash
+            } else {
+                WarpSignal::Aim
+            }
         } else {
             WarpSignal::Hold
         }
@@ -142,6 +151,7 @@ pub(crate) struct VrBridge {
     /// Whether a UI plane was showing last frame, for the anchor edge.
     ui_active: bool,
     warp: WarpGesture,
+    dash: WarpGesture,
     /// Reused arc scratch so aiming allocates nothing per frame.
     scratch: TeleportScratch,
 }
@@ -296,47 +306,51 @@ impl VrBridge {
         })
     }
 
-    /// Resolve the configured warp gesture without letting a menu, loss of
-    /// tracking or change of settings turn cancellation into a release.
-    fn drive_teleport(
+    fn warp_input(
         &mut self,
         controls: &ControllerState,
-        game: &mut Game,
-        eye: Option<&EyeView>,
-        body_yaw: f32,
-        config: &UserConfig,
-        ui_active: bool,
-    ) -> Option<TeleportView> {
-        let mode = (config.vr.locomotion == Locomotion::Teleport)
-            .then_some((config.vr.warp_style, config.vr.warp_activation));
-        let allowed = !ui_active
-            && !controls.ui_menu
-            && !game.paused
-            && game.gamestate == GameState::Level
-            && game.players[game.consoleplayer].player_state == PlayerState::Live
-            && eye.is_some();
-        let aim = match config.vr.warp_activation {
+        config: &VrConfig,
+        allowed: bool,
+    ) -> WarpEvent {
+        let mode = (config.locomotion == Locomotion::Teleport)
+            .then_some((config.warp_style, config.warp_activation));
+        let dash_signal = if allowed && controls.move_active {
+            let signal = stick_signal(controls.move_axes, true);
+            let [x, y] = controls.move_axes;
+            if config.warp_style == WarpStyle::Aim
+                && y > 0.0
+                && y >= x.abs()
+                && !matches!(signal, WarpSignal::Release)
+            {
+                WarpSignal::Cancel
+            } else {
+                signal
+            }
+        } else {
+            WarpSignal::Cancel
+        };
+        let dash = self.dash.step(mode, dash_signal);
+        if dash == WarpEvent::Dash {
+            // Moving invalidates an aim, including a release in this same frame.
+            self.warp.step(mode, WarpSignal::Cancel);
+            return dash;
+        }
+
+        let aim = match config.warp_activation {
             WarpActivation::RightStickForward => controls.aim,
             WarpActivation::LeftTrigger | WarpActivation::LeftStickForward => controls.aim_off,
         };
-        let signal = if !allowed {
-            WarpSignal::Cancel
-        } else if config.vr.warp_style == WarpStyle::Dash {
-            if controls.move_active {
-                stick_signal(controls.move_axes, true)
-            } else {
-                WarpSignal::Cancel
-            }
-        } else if aim.is_none()
-            || (config.vr.warp_activation != WarpActivation::RightStickForward
-                && !controls.aim_ready)
+        let signal = if !allowed
+            || config.warp_style == WarpStyle::Dash
+            || aim.is_none()
+            || (config.warp_activation != WarpActivation::RightStickForward && !controls.aim_ready)
         {
             WarpSignal::Cancel
         } else {
-            match config.vr.warp_activation {
+            match config.warp_activation {
                 WarpActivation::LeftTrigger if controls.teleport_active => {
                     if controls.teleport {
-                        WarpSignal::Activate
+                        WarpSignal::Aim
                     } else {
                         WarpSignal::Release
                     }
@@ -350,7 +364,27 @@ impl VrBridge {
                 _ => WarpSignal::Cancel,
             }
         };
-        let event = self.warp.step(mode, signal);
+        self.warp.step(mode, signal)
+    }
+
+    /// Resolve the configured warp gesture without letting a menu, loss of
+    /// tracking or change of settings turn cancellation into a release.
+    fn drive_teleport(
+        &mut self,
+        controls: &ControllerState,
+        game: &mut Game,
+        eye: Option<&EyeView>,
+        body_yaw: f32,
+        config: &UserConfig,
+        ui_active: bool,
+    ) -> Option<TeleportView> {
+        let allowed = !ui_active
+            && !controls.ui_menu
+            && !game.paused
+            && game.gamestate == GameState::Level
+            && game.players[game.consoleplayer].player_state == PlayerState::Live
+            && eye.is_some();
+        let event = self.warp_input(controls, &config.vr, allowed);
         if event == WarpEvent::None {
             return None;
         }
@@ -377,7 +411,10 @@ impl VrBridge {
             return None;
         }
         let space = Self::play_space(game, eye?)?;
-        let aim = aim?;
+        let aim = match config.vr.warp_activation {
+            WarpActivation::RightStickForward => controls.aim,
+            WarpActivation::LeftTrigger | WarpActivation::LeftStickForward => controls.aim_off,
+        }?;
         let (origin, dir) = space.render_ray(aim.position, aim.orientation);
         let resolved = aim_teleport(
             level,
@@ -474,26 +511,124 @@ fn ui_keys(controls: &ControllerState, dead: bool) -> impl Iterator<Item = KeyCo
 
 #[cfg(test)]
 mod tests {
-    use super::{WarpEvent, WarpGesture, WarpSignal, stick_signal};
-    use crate::config::{WarpActivation, WarpStyle};
+    use super::{VrBridge, WarpEvent, WarpGesture, WarpSignal, stick_signal};
+    use crate::config::{Locomotion, VrConfig, WarpActivation, WarpStyle};
+    use vr::{ControllerState, Pose};
+
+    fn warp_controls() -> ControllerState {
+        let pose = Pose {
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            ..Default::default()
+        };
+        ControllerState {
+            move_active: true,
+            turn_active: true,
+            teleport_active: true,
+            aim_ready: true,
+            aim: Some(pose),
+            aim_off: Some(pose),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn mixed_warp_reserves_forward_for_aim_and_requires_a_fresh_flick() {
+        let mut bridge = VrBridge::default();
+        let mut config = VrConfig {
+            warp_activation: WarpActivation::LeftStickForward,
+            ..Default::default()
+        };
+        let mut controls = warp_controls();
+        for (axes, allowed, expected) in [
+            ([0.0, 0.0], true, WarpEvent::None),
+            ([0.0, 0.9], true, WarpEvent::Aim),
+            ([0.0, 0.9], true, WarpEvent::Aim),
+            ([0.0, 0.0], true, WarpEvent::Commit),
+            ([-0.9, 0.0], true, WarpEvent::Dash),
+            ([-0.9, 0.0], true, WarpEvent::None),
+            ([0.0, -0.9], true, WarpEvent::None),
+            ([0.0, 0.0], true, WarpEvent::None),
+            ([0.0, -0.9], true, WarpEvent::Dash),
+            ([0.0, 0.0], true, WarpEvent::None),
+            ([0.0, 0.9], true, WarpEvent::Aim),
+            ([0.9, 0.0], true, WarpEvent::None),
+            ([0.0, 0.0], true, WarpEvent::None),
+            ([0.0, 0.9], true, WarpEvent::Aim),
+            ([0.0, 0.9], false, WarpEvent::None),
+            ([0.0, 0.0], true, WarpEvent::None),
+            ([0.0, 0.9], true, WarpEvent::Aim),
+            ([f32::NAN, 0.0], true, WarpEvent::None),
+            ([0.0, 0.0], true, WarpEvent::None),
+            ([0.0, 0.9], true, WarpEvent::Aim),
+        ] {
+            controls.move_axes = axes;
+            assert_eq!(bridge.warp_input(&controls, &config, allowed), expected);
+        }
+
+        config.warp_style = WarpStyle::Dash;
+        assert_eq!(bridge.warp_input(&controls, &config, true), WarpEvent::None);
+        controls.move_axes = [0.0, 0.0];
+        bridge.warp_input(&controls, &config, true);
+        controls.move_axes = [0.0, 0.9];
+        assert_eq!(bridge.warp_input(&controls, &config, true), WarpEvent::Dash);
+        config.locomotion = Locomotion::Smooth;
+        assert_eq!(bridge.warp_input(&controls, &config, true), WarpEvent::None);
+    }
+
+    #[test]
+    fn a_dash_cancels_trigger_and_right_stick_aims_even_on_release() {
+        for activation in [
+            WarpActivation::LeftTrigger,
+            WarpActivation::RightStickForward,
+        ] {
+            let mut bridge = VrBridge::default();
+            let config = VrConfig {
+                warp_activation: activation,
+                ..Default::default()
+            };
+            let mut controls = warp_controls();
+            for (held, axes, expected) in [
+                (false, [0.0, 0.0], WarpEvent::None),
+                (true, [0.0, 0.0], WarpEvent::Aim),
+                (true, [0.9, 0.0], WarpEvent::Dash),
+                (true, [0.9, 0.0], WarpEvent::None),
+                (false, [0.0, 0.0], WarpEvent::None),
+                (true, [0.0, 0.0], WarpEvent::Aim),
+                (false, [0.0, -0.9], WarpEvent::Dash),
+                (false, [0.0, 0.0], WarpEvent::None),
+                (true, [0.0, 0.0], WarpEvent::Aim),
+                (false, [0.0, 0.0], WarpEvent::Commit),
+            ] {
+                match activation {
+                    WarpActivation::LeftTrigger => controls.teleport = held,
+                    WarpActivation::RightStickForward => {
+                        controls.turn_axes = [0.0, if held { 0.9 } else { 0.0 }];
+                    }
+                    WarpActivation::LeftStickForward => unreachable!(),
+                }
+                controls.move_axes = axes;
+                assert_eq!(bridge.warp_input(&controls, &config, true), expected);
+            }
+        }
+    }
 
     #[test]
     fn aim_release_commits_but_cancellation_and_control_changes_do_not() {
         let mode = Some((WarpStyle::Aim, WarpActivation::LeftTrigger));
         let mut gesture = WarpGesture::default();
         // Held across startup or a menu is not a new gesture.
-        assert_eq!(gesture.step(mode, WarpSignal::Activate), WarpEvent::None);
+        assert_eq!(gesture.step(mode, WarpSignal::Aim), WarpEvent::None);
         gesture.step(mode, WarpSignal::Release);
-        assert_eq!(gesture.step(mode, WarpSignal::Activate), WarpEvent::Aim);
+        assert_eq!(gesture.step(mode, WarpSignal::Aim), WarpEvent::Aim);
         assert_eq!(gesture.step(mode, WarpSignal::Release), WarpEvent::Commit);
 
-        gesture.step(mode, WarpSignal::Activate);
+        gesture.step(mode, WarpSignal::Aim);
         assert_eq!(gesture.step(mode, WarpSignal::Cancel), WarpEvent::None);
         assert_eq!(gesture.step(mode, WarpSignal::Release), WarpEvent::None);
-        gesture.step(mode, WarpSignal::Activate);
+        gesture.step(mode, WarpSignal::Aim);
         let changed = Some((WarpStyle::Aim, WarpActivation::RightStickForward));
         assert_eq!(gesture.step(changed, WarpSignal::Release), WarpEvent::None);
-        gesture.step(changed, WarpSignal::Activate);
+        gesture.step(changed, WarpSignal::Aim);
         assert_eq!(gesture.step(None, WarpSignal::Release), WarpEvent::None);
     }
 

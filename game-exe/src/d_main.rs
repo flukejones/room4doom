@@ -419,9 +419,13 @@ fn render_eye<P: PixelFmt>(
             {
                 level.level_data.apply_render_interpolation(frac);
                 let player = &game.players[game.consoleplayer];
-                if let Some(view) = build_render_view(player, frac, game.game_tic)
-                    .map(|v| offset_view(v, head, eye))
-                {
+                if let Some(view) = build_render_view(player, frac, game.game_tic).map(|view| {
+                    if screen.eye_count() > 1 {
+                        offset_view(view, head, eye)
+                    } else {
+                        view
+                    }
+                }) {
                     game.pic_data.set_player_palette(
                         player.status.damagecount,
                         player.status.bonuscount,

@@ -17,6 +17,8 @@ bytemuck.workspace = true
 
 [dev-dependencies]
 naga = { version = "30", features = ["wgsl-in"] }
+test-utils.workspace = true
+wad.workspace = true
 
 [lints]
 workspace = true

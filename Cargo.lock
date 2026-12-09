@@ -7785,6 +7785,8 @@ dependencies = [
  "naga 30.0.1",
  "pic-data",
  "render-common",
+ "test-utils",
+ "wad",
  "wgpu 30.0.1",
 ]
 

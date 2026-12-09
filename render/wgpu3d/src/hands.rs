@@ -102,7 +102,7 @@ impl HandsPipeline {
                 &layout,
                 &shader,
                 "vs_pointer",
-                "fs_bone",
+                "fs_pointer",
                 "hands_pointers",
             ),
             cam_buf,

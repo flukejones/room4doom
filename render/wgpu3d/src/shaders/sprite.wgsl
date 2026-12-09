@@ -12,7 +12,7 @@ struct SpriteCam {
     cam_right: vec4<f32>,   // view right in world, w unused
     cam_up: vec4<f32>,      // view up in world; used by FACING instances only
     extralight: f32,
-    pad0: f32,
+    inverse_world_stretch_z: f32,
     pad1: f32,
     pad2: f32,
 };
@@ -79,11 +79,19 @@ fn vs_main(@builtin(vertex_index) corner: u32, @builtin(instance_index) inst: u3
     let rise = mix(s.height, 0.0, quad.y);
     let across = s.center + cam.cam_right.xyz * dist;
     let upright = vec3<f32>(across.x, across.y, s.center.z + rise);
-    let facing = across + cam.cam_up.xyz * rise;
+    // Facing artwork already has its CRT aspect correction. Cancel the
+    // world's Z stretch on its basis so it stays square to either eye.
+    let facing_offset = cam.cam_right.xyz * dist + cam.cam_up.xyz * rise;
+    let facing = s.center + facing_offset * vec3<f32>(1.0, 1.0, cam.inverse_world_stretch_z);
     let world = select(upright, facing, (s.flags & SPRITE_FLAG_FACING) != 0u);
 
     var out: VsOut;
     out.pos = cam.view_proj * vec4<f32>(world - cam.camera_pos.xyz, 1.0);
+    if (s.flags & SPRITE_FLAG_FACING) != 0u {
+        // Keep held artwork visible inside the world's near plane. X/Y/W
+        // retain perspective, so its apparent size still follows distance.
+        out.pos.z = max(out.pos.z, 0.0);
+    }
     // Flip swaps U so the texture mirrors horizontally.
     let u = select(quad.x, 1.0 - quad.x, s.flip == 1u);
     out.uv = vec2<f32>(u, quad.y);

@@ -70,7 +70,7 @@ pub struct SpriteCam {
     camera_pos: [f32; 4],
     cam_right: [f32; 4],
     cam_up: [f32; 4],
-    /// `[0]` = extralight; `[1..]` pad to 16 bytes.
+    /// Extralight, inverse world Z stretch for facing artwork, then padding.
     extralight: [f32; 4],
 }
 
@@ -96,7 +96,7 @@ impl SpriteCam {
             camera_pos: [pos.x, pos.y, pos.z, 0.0],
             cam_right: [right[0], right[1], right[2], 0.0],
             cam_up: [up[0], up[1], up[2], 0.0],
-            extralight: [view.extralight as f32, 0.0, 0.0, 0.0],
+            extralight: [view.extralight as f32, 1.0 / CRT_STRETCH, 0.0, 0.0],
         }
     }
 }
@@ -322,8 +322,8 @@ impl SpriteScratch {
 
     /// Build the weapon quads (≤ [`MAX_PSPRITES`] layers) from Doom's 320×200
     /// placement (matches software3d weapon.rs). Without a
-    /// [`RenderView::weapon_anchor`] they are screen-space NDC overlays drawn
-    /// last with no depth; with one they become world billboards at the anchor.
+    /// [`RenderView::weapon_anchor`] monitor weapons are screen-space NDC
+    /// overlays, and headset weapons are hidden. Anchors produce world billboards.
     /// `view.is_shadow` picks the fuzz variant at draw time. `screen_w`/
     /// `screen_h` are the engine buffer dims.
     #[expect(
@@ -345,6 +345,12 @@ impl SpriteScratch {
             ((view.sector_lightlevel >> 4) + view.extralight + PSP_LIGHT_BOOST).min(LIGHT_LEVELS);
 
         self.psprites.clear();
+        if view.head_rotation.is_some() && view.weapon_anchor.is_none() {
+            return;
+        }
+        let tracked = view
+            .weapon_anchor
+            .map(|anchor| (anchor, EyeBasis::new(view)));
         for psp in &view.psprites {
             if !psp.active {
                 continue;
@@ -369,6 +375,36 @@ impl SpriteScratch {
                 continue;
             }
 
+            let band = if psp.frame & FF_FULLBRIGHT != 0 {
+                LIGHT_LEVELS
+            } else {
+                base_band
+            };
+            if let Some((anchor, basis)) = &tracked {
+                // Tracked layers share the classic weapon origin, independent
+                // of the HUD viewport. Keep animation and flash offsets intact.
+                let scale = anchor.units_per_pixel;
+                let left = (psp.sx - PSP_HALF_WIDTH - patch.left_offset as f32) * scale;
+                let bottom = (PSP_VIRTUAL_HEIGHT - psp.sy + patch.top_offset as f32 - rows)
+                    * scale
+                    * CRT_STRETCH;
+                let up = Vec3::from(basis.up) / Vec3::new(1.0, 1.0, CRT_STRETCH);
+                self.weapon.push(SpriteInstance {
+                    center: (Vec3::from(anchor.position) + up * bottom).into(),
+                    left_dist: left,
+                    right_dist: left + cols * scale,
+                    height: rows * scale * CRT_STRETCH,
+                    rect_origin: rect.origin,
+                    rect_size: rect.size,
+                    layer: rect.layer,
+                    flip: u32::from(flip),
+                    brightness: band as u32,
+                    flags: SPRITE_FLAG_FACING,
+                    _pad: [0; 2],
+                });
+                continue;
+            }
+
             // 320×200 placement (weapon.rs): anchor by left/top offset, scale by
             // screen_h/200, then convert pixel rect to NDC.
             let offset_x = (psp.sx - PSP_HALF_WIDTH) - patch.left_offset as f32;
@@ -385,11 +421,6 @@ impl SpriteScratch {
                 continue;
             }
 
-            let band = if psp.frame & FF_FULLBRIGHT != 0 {
-                LIGHT_LEVELS
-            } else {
-                base_band
-            };
             // Mirror software3d's weapon light (init_light_scales): a band-
             // proportional colourmap index, then row = startmap - index/2.
             let weapon_light_scale = ((band as f32 / LIGHT_LEVELS as f32)
@@ -399,33 +430,6 @@ impl SpriteScratch {
             let startmap = (LIGHT_LEVELS - band) as f32 * ROWS_PER_BAND;
             let row = (startmap - weapon_light_scale * 0.5).clamp(0.0, light.max_row());
             let intensity = (1.0 - row / light.max_row()).powf(light.light_gamma());
-
-            if let Some(anchor) = view.weapon_anchor {
-                // Every layer shares the anchor and basis, so the muzzle flash
-                // stays on the barrel.
-                let to_units = anchor.units_per_pixel / base_scale;
-                let centre_x = f32::midpoint(x1, x2) - screen_w * 0.5;
-                let (left, right) = ((x1 - x2) * 0.5, (x2 - x1) * 0.5);
-                let basis = EyeBasis::new(view);
-                let (right_axis, up) = (Vec3::from(basis.right), Vec3::from(basis.up));
-                // The instance rises from its anchor, so drop it half a height.
-                let bottom = Vec3::from(anchor.position) + right_axis * (centre_x * to_units)
-                    - up * ((y2 - y1) * 0.5 * to_units);
-                self.weapon.push(SpriteInstance {
-                    center: bottom.into(),
-                    left_dist: left * to_units,
-                    right_dist: right * to_units,
-                    height: (y2 - y1) * to_units,
-                    rect_origin: rect.origin,
-                    rect_size: rect.size,
-                    layer: rect.layer,
-                    flip: u32::from(flip),
-                    brightness: band as u32,
-                    flags: SPRITE_FLAG_FACING,
-                    _pad: [0; 2],
-                });
-                continue;
-            }
 
             // Pixel rect -> NDC (x right, y up; pixel y is top-down).
             let ndc = |px: f32, py: f32| [px / screen_w * 2.0 - 1.0, 1.0 - py / screen_h * 2.0];
@@ -906,6 +910,128 @@ fn make_inst_buffer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn weapon_view() -> RenderView {
+        RenderView {
+            x: FixedT::ZERO,
+            y: FixedT::ZERO,
+            z: FixedT::ZERO,
+            viewz: FixedT::from(41),
+            viewheight: FixedT::from(41),
+            angle: Default::default(),
+            lookdir: 0.0,
+            fixedcolormap: 0,
+            extralight: 0,
+            is_shadow: false,
+            psprites: [
+                render_common::RenderPspDef {
+                    active: true,
+                    sprite: 0,
+                    frame: 0,
+                    sx: 1.0,
+                    sy: 32.0,
+                },
+                Default::default(),
+            ],
+            sector_lightlevel: 160,
+            player_mobj_id: 0,
+            frac: 0.0,
+            frac_fp: FixedT::ZERO,
+            game_tic: 0,
+            head_rotation: None,
+            weapon_anchor: None,
+            teleport: None,
+        }
+    }
+
+    #[test]
+    fn tracked_weapon_is_not_clipped_to_the_hud_viewport() {
+        let wad = wad::WadData::new(&test_utils::doom1_wad_path());
+        let pics = PicData::init(&wad, &["PISG"]);
+        let mut scratch = SpriteScratch::default();
+        scratch.set_atlas(&Atlas::sprites(&pics, 1024));
+        let mut view = weapon_view();
+        view.psprites[0].sy = 300.0;
+        view.head_rotation = Some([0.0, 0.0, 0.0, 1.0]);
+        view.weapon_anchor = Some(render_common::WeaponAnchor {
+            position: [2.0, 0.0, 30.0],
+            units_per_pixel: 0.1,
+        });
+        let light = LightParams::new(&Default::default());
+        scratch.collect_psprites(&view, &pics, &light, 320.0, 200.0);
+        assert_eq!(
+            scratch.instances.len(),
+            1,
+            "a lowered tracked weapon remains world geometry even outside the HUD rectangle"
+        );
+        assert!(
+            scratch.psprites.is_empty(),
+            "a tracked weapon must not use the screen overlay"
+        );
+        view.weapon_anchor = None;
+        scratch.collect_psprites(&view, &pics, &light, 320.0, 200.0);
+        assert!(
+            scratch.psprites.is_empty(),
+            "desktop weapons still use the screen's bounds"
+        );
+    }
+
+    #[test]
+    fn stereo_weapon_hides_on_tracking_loss_without_a_screen_fallback() {
+        use render_common::{EyeView, HeadFrame, WeaponHand, offset_view};
+
+        let wad = wad::WadData::new(&test_utils::doom1_wad_path());
+        let pics = PicData::init(&wad, &["PISG"]);
+        let mut scratch = SpriteScratch::default();
+        scratch.set_atlas(&Atlas::sprites(&pics, 1024));
+        let light = LightParams::new(&Default::default());
+        let eye = EyeView {
+            playspace_yaw: 0.0,
+            position: [0.0, 0.0, 0.0],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            fov: [-0.7, 0.7, 0.7, -0.7],
+        };
+        let mut head = HeadFrame {
+            eyes: [Some(eye); 2],
+            hand: None,
+            teleport: None,
+        };
+        {
+            let mut collect = |head: &HeadFrame| -> [(usize, usize); 2] {
+                std::array::from_fn(|eye| {
+                    let view = offset_view(weapon_view(), head, eye);
+                    scratch.instances.clear();
+                    scratch.opaque_count = 0;
+                    scratch.collect_psprites(&view, &pics, &light, 320.0, 200.0);
+                    (scratch.instances.len(), scratch.psprites.len())
+                })
+            };
+            let untracked = collect(&head);
+            assert_eq!(untracked, [(0, 0); 2]);
+            head.hand = Some(WeaponHand {
+                position: [0.2, -0.2, -0.5],
+                units_per_pixel: 0.1,
+            });
+            assert_eq!(collect(&head), [(1, 0); 2]);
+            let tracked = head.hand.take();
+            assert_eq!(collect(&head), [(0, 0); 2]);
+            head.hand = tracked;
+            assert_eq!(collect(&head), [(1, 0); 2]);
+            head.eyes = [None; 2];
+            assert_eq!(collect(&head), [(0, 0); 2]);
+        }
+
+        // Even a caller bypassing pose composition cannot request an eye overlay.
+        scratch.instances.clear();
+        scratch.opaque_count = 0;
+        let mut view = weapon_view();
+        view.head_rotation = Some(eye.orientation);
+        scratch.collect_psprites(&view, &pics, &light, 320.0, 200.0);
+        assert!(scratch.instances.is_empty() && scratch.psprites.is_empty());
+        view.head_rotation = None;
+        scratch.collect_psprites(&view, &pics, &light, 320.0, 200.0);
+        assert_eq!(scratch.psprites.len(), 1, "desktop weapons stay visible");
+    }
 
     #[test]
     fn sprite_cam_layout() {

@@ -114,3 +114,9 @@ fn ribbon(a: vec4<f32>, b: vec4<f32>, vi: u32) -> VsOut {
 fn fs_bone(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(HAND_COLOUR, in.alpha);
 }
+
+@fragment
+fn fs_pointer(in: VsOut) -> @location(0) vec4<f32> {
+    let along = (in.local.y + 1.0) * 0.5;
+    return vec4<f32>(HAND_COLOUR, in.alpha * (1.0 - smoothstep(0.0, 1.0, along)));
+}

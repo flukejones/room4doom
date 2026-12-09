@@ -11,7 +11,8 @@ mod trig;
 
 pub use angle::*;
 pub use ballistic::{
-    MAX_TELEPORT_RANGE, TELEPORT_FLIGHT_SECS, TELEPORT_GRAVITY, TELEPORT_SPEED, ballistic_point,
+    MAX_TELEPORT_RANGE, TELEPORT_FLIGHT_SECS, TELEPORT_GRAVITY, TELEPORT_SPEED,
+    TELEPORT_VERTICAL_SCALE, ballistic_point,
 };
 pub use bam::{ANG45, ANG90, ANG180, ANG270, Bam, bam_to_radian, lookdir_to_radian, radian_to_bam};
 pub use doom_trig::{

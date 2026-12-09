@@ -70,6 +70,8 @@ room4doom ──dlopen──▶ libopenxr_loader ──▶ Headgasket OpenXR run
   whatever hardware it knows.
 - `xrLocateSpaces` locates right aim, left aim, and right grip together each frame.
   Grip positions the weapon; aim directs shooting and teleportation.
+  The weapon is hidden without eye or grip tracking; it never falls back to
+  a head-locked screen overlay.
 - The right weapon hand has an aim pointer with either controllers or tracked
   hands. The runtime supplies its orientation; the game adds no rotation offset.
   Show Hands controls both skeletons independently.
@@ -78,14 +80,16 @@ room4doom ──dlopen──▶ libopenxr_loader ──▶ Headgasket OpenXR run
 
 Headset → Movement selects Warp or Smooth locomotion. Warp has two styles:
 
-- Aim: hold the left trigger (or left pinch), left stick forward, or right stick
-  forward to show the arc; release to warp to a valid landing. Stick controls
+- Dash + Aim: hold the left trigger (or left pinch), left stick forward, or
+  right stick forward to show the arc; release to warp to a valid landing. Stick controls
   aim from the corresponding hand. Opening a menu, losing tracking or changing
   the control cancels the gesture; return it to rest before aiming again.
+  Flick the left stick sideways or backward to dash. Forward stick movement is
+  reserved for aiming. A dash cancels any pending aimed warp.
 - Dash: flick the left stick in any direction to dash relative to where you
-  look. Each flick makes one move; release the stick before another. Walk and
-  Run distances cover one second of full movement from rest with Doom's normal
-  acceleration and friction. Walls and other obstacles shorten the move.
+  face with your body. Each flick makes one move; release the stick before another.
+  Walk and Run distances cover 500 milliseconds of movement from rest with
+  Doom's normal acceleration and friction. Walls and other obstacles shorten the move.
 
 Warp disables continuous stick walking. Smooth retains normal stick movement.
 Both warp styles check player clearance and collision throughout the move.

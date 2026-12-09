@@ -11,7 +11,7 @@ use super::{MenuAction, MenuIndex, MenuItem, MenuSet};
 const SNAP_TURN: &[&str] = &[lang::OPT_VR_SNAP_30, lang::OPT_VR_SNAP_45];
 const DISPLAY: &[&str] = &[lang::OPT_VR_DISPLAY_WINDOW, lang::OPT_VR_DISPLAY_HEADSET];
 const LOCOMOTION: &[&str] = &[lang::OPT_VR_LOCO_TELEPORT, lang::OPT_VR_LOCO_SMOOTH];
-const WARP_STYLE: &[&str] = &[lang::OPT_VR_WARP_AIM, lang::OPT_VR_WARP_DASH];
+const WARP_STYLE: &[&str] = &[lang::OPT_VR_WARP_DASH_AIM, lang::OPT_VR_WARP_DASH];
 const WARP_ACTIVATION: &[&str] = &[
     lang::OPT_VR_WARP_LEFT_TRIGGER,
     lang::OPT_VR_WARP_LEFT_STICK,

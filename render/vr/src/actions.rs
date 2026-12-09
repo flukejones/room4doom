@@ -16,10 +16,12 @@ use openxr_sys::Handle as _;
 
 use crate::xr::{self, Instance, XrError, intern_path, write_name};
 
-/// Stick deflection that counts as pushed, for snap turn and menu steps.
+/// Stick deflection that counts as pushed for snap turn.
 /// A nudge should turn: the sticks rest at exactly centre, so there is no
 /// drift to guard against.
 const STICK_THRESHOLD: f32 = 0.1;
+/// Menu navigation requires a deliberate push to the edge of either axis.
+const MENU_STICK_THRESHOLD: f32 = 0.95;
 /// Deflection the stick must fall back under before it can snap again.
 const STICK_RELEASE: f32 = 0.05;
 
@@ -111,14 +113,17 @@ struct StickLatch {
 }
 
 impl StickLatch {
-    fn step(&mut self, v: f32) -> i8 {
+    fn step(&mut self, v: f32, threshold: f32) -> i8 {
+        if !v.is_finite() {
+            return 0;
+        }
         if self.latched != 0 {
             if v.abs() < STICK_RELEASE {
                 self.latched = 0;
             }
             return 0;
         }
-        if v.abs() < STICK_THRESHOLD {
+        if v.abs() < threshold {
             return 0;
         }
         self.latched = if v > 0.0 { 1 } else { -1 };
@@ -357,18 +362,22 @@ impl Actions {
             self.nav_y.hold();
         }
         let nav = vector2(instance, session, self.nav)?.unwrap_or_default();
-        let (nav_x, nav_y) = (self.nav_x.step(nav[0]), self.nav_y.step(nav[1]));
+        let (nav_x, nav_y) = (
+            self.nav_x.step(nav[0], MENU_STICK_THRESHOLD),
+            self.nav_y.step(nav[1], MENU_STICK_THRESHOLD),
+        );
         let movement = vector2(instance, session, self.mv)?;
         let turning = vector2(instance, session, self.turn)?;
         let turn_axes = turning.unwrap_or_default();
         // A forward push used to aim a warp should not also snap the view.
-        let turn = self
-            .turn_latch
-            .step(if turn_axes[0].abs() > turn_axes[1].abs() {
+        let turn = self.turn_latch.step(
+            if turn_axes[0].abs() > turn_axes[1].abs() {
                 turn_axes[0]
             } else {
                 0.0
-            });
+            },
+            STICK_THRESHOLD,
+        );
         let teleport = boolean(instance, session, self.teleport)?;
         Ok(ControllerState {
             move_axes: movement.unwrap_or_default(),
@@ -684,4 +693,39 @@ fn vector2(
         return Ok(None);
     }
     Ok(Some([state.current_state.x, state.current_state.y]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_stick_requires_an_edge_push_and_release_before_repeating() {
+        let mut menu = StickLatch::default();
+        for value in [0.1, 0.6, 0.94] {
+            assert_eq!(menu.step(value, MENU_STICK_THRESHOLD), 0);
+        }
+        assert_eq!(menu.step(0.96, MENU_STICK_THRESHOLD), 1);
+        for value in [1.0, 0.7, -1.0] {
+            assert_eq!(
+                menu.step(value, MENU_STICK_THRESHOLD),
+                0,
+                "held input must not repeat or reverse without returning to rest"
+            );
+        }
+        menu.step(0.0, MENU_STICK_THRESHOLD);
+        assert_eq!(menu.step(-0.96, MENU_STICK_THRESHOLD), -1);
+        menu.hold();
+        assert_eq!(
+            menu.step(1.0, MENU_STICK_THRESHOLD),
+            0,
+            "opening a menu with a held stick must not navigate"
+        );
+        let mut turn = StickLatch::default();
+        assert_eq!(
+            turn.step(0.2, STICK_THRESHOLD),
+            1,
+            "the menu threshold must not change snap turning"
+        );
+    }
 }

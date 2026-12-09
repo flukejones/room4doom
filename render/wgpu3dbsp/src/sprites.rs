@@ -366,6 +366,9 @@ impl SpriteScratch {
             ((view.sector_lightlevel >> 4) + view.extralight + PSP_LIGHT_BOOST).min(LIGHT_LEVELS);
 
         self.psprites.clear();
+        if view.head_rotation.is_some() {
+            return;
+        }
         for psp in &view.psprites {
             if !psp.active {
                 continue;

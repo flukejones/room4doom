@@ -360,6 +360,8 @@ pub enum Locomotion {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, DeRon, SerRon)]
 pub enum WarpStyle {
+    /// Aim warps with sideways and backward stick dashes. Keep the saved name
+    /// so existing headset preferences remain readable.
     #[default]
     Aim,
     Dash,

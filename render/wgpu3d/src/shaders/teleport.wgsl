@@ -20,7 +20,7 @@ struct Teleport {
     dir: vec4<f32>,
     // xyz landing point, w non-zero when the spot is legal.
     landing: vec4<f32>,
-    // x gravity, y ribbon half-width, z ring radius.
+    // x gravity, y ribbon half-width, z ring radius, w vertical travel scale.
     shape: vec4<f32>,
 };
 
@@ -48,7 +48,8 @@ struct VsOut {
 
 fn arc_at(t: f32) -> vec3<f32> {
     let fall = 0.5 * tp.shape.x * t * t;
-    return tp.origin.xyz + tp.dir.xyz * tp.dir.w * t - vec3<f32>(0.0, 0.0, fall);
+    let travel = tp.dir.xyz * tp.dir.w * t;
+    return tp.origin.xyz + vec3<f32>(travel.xy, (travel.z - fall) * tp.shape.w);
 }
 
 fn aim_colour() -> vec3<f32> {

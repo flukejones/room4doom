@@ -455,8 +455,8 @@ pub struct RenderView {
     /// yaw and pitch cannot express roll, and forcing the camera's up
     /// vector to world-up pins the horizon to the viewer's head.
     pub head_rotation: Option<[f32; 4]>,
-    /// Where a tracked hand puts the held weapon. `None` on a monitor, where
-    /// the weapon is a screen overlay with no position of its own.
+    /// Where a tracked hand puts the held weapon. Without an anchor, a monitor
+    /// uses a screen overlay and a headset hides the weapon.
     pub weapon_anchor: Option<WeaponAnchor>,
     /// The teleport aim arc to draw. `None` unless the player is aiming one.
     pub teleport: Option<TeleportView>,
@@ -628,10 +628,14 @@ impl PlaySpace {
 /// Shift a view to `eye`'s viewpoint.
 ///
 /// Also puts the weapon on the tracked hand and carries the teleport aim
-/// through. Returns `view` untouched when there is no headset, which is what
-/// keeps the display path free of the question.
-pub fn offset_view(view: RenderView, head: &HeadFrame, eye: usize) -> RenderView {
-    let Some(eye) = head.eye(eye) else {
+/// through. Missing eye or hand tracking hides the weapon. Monitor views
+/// bypass this function.
+pub fn offset_view(mut view: RenderView, head: &HeadFrame, eye: usize) -> RenderView {
+    let eye = head.eye(eye);
+    if head.hand.is_none() || eye.is_none() {
+        view.psprites.fill(RenderPspDef::default());
+    }
+    let Some(eye) = eye else {
         return view;
     };
     let space = PlaySpace {
