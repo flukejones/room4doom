@@ -7,8 +7,8 @@ use crate::{
 use gpui::{
     Action, Anchor, AnyElement, App, Bounds, Context, ElementId, Entity, FocusHandle, Focusable,
     IntoElement, MouseButton, Pixels, Point, Render, RenderOnce, Role, ScrollStrategy,
-    SharedString, UniformListScrollHandle, Window, anchored, canvas, deferred, div, point,
-    prelude::*, px, uniform_list,
+    SharedString, UniformListScrollHandle, WeakEntity, Window, anchored, canvas, deferred, div,
+    point, prelude::*, px, uniform_list,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -126,13 +126,17 @@ impl ContextMenu {
         self.select_toggled_or_first(window, cx);
     }
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus.is_focused(window)
-            && let Some(focus) = self.previous_focus.take()
-        {
-            window.focus(&focus, cx);
+        let previous = self.previous_focus.take();
+        if self.focus.contains_focused(window, cx) {
+            if let Some(focus) = previous {
+                window.focus(&focus, cx);
+            } else {
+                window.blur(cx);
+            }
         }
         if let Some(handle) = self.handle.as_ref().and_then(Weak::upgrade) {
-            PopoverMenuHandle(handle).hide(cx);
+            handle.open.set(false);
+            handle.notify(cx);
         }
         cx.notify();
     }
@@ -183,7 +187,7 @@ impl ContextMenu {
                     Button::new(("menu-entry", index), entry.label.clone())
                         .full_width()
                         .aria_role(Role::MenuItem)
-                        .tab_index(-1)
+                        .tab_stop(false)
                         .disabled(entry.disabled)
                         .when(entry.checked, |button| {
                             button.start_icon(Icon::new(IconName::Check))
@@ -232,6 +236,7 @@ impl Render for ContextMenu {
             .text_color(c.text)
             .text_size(px(12.))
             .shadow_lg()
+            .occlude()
             .on_mouse_down_out(
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                     let trigger_click = this
@@ -248,6 +253,14 @@ impl Render for ContextMenu {
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
                     "escape" | "left" => this.close(window, cx),
+                    "tab" => {
+                        this.close(window, cx);
+                        if event.keystroke.modifiers.shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                    }
                     "up" => this.navigate(false, cx),
                     "down" => this.navigate(true, cx),
                     "home" | "end" => {
@@ -282,48 +295,55 @@ pub enum IconPosition {
     Start,
 }
 #[derive(Default)]
-struct PopupState {
-    open: bool,
-    position: Option<Point<Pixels>>,
-}
-#[derive(Default)]
 struct HandleState {
-    state: RefCell<Option<Entity<PopupState>>>,
+    owner: RefCell<Option<WeakEntity<PopoverMenuHandle>>>,
     menu: RefCell<Option<Entity<ContextMenu>>>,
-    deployed: Cell<bool>,
+    make: RefCell<Option<MenuFactory>>,
+    on_open: RefCell<Option<OpenCallback>>,
+    open: Cell<bool>,
+    position: Cell<Option<Point<Pixels>>>,
     trigger_bounds: Cell<Option<Bounds<Pixels>>>,
+}
+impl HandleState {
+    fn notify(&self, cx: &mut App) {
+        let owner = self.owner.borrow().clone();
+        if let Some(owner) = owner {
+            owner.update(cx, |_, cx| cx.notify()).ok();
+        }
+    }
 }
 #[derive(Clone, Default)]
 pub struct PopoverMenuHandle(Rc<HandleState>);
 impl PopoverMenuHandle {
     pub fn is_deployed(&self) -> bool {
-        self.0.deployed.get()
+        self.0.open.get()
     }
-    fn bind(&self, state: Entity<PopupState>, menu: Entity<ContextMenu>, cx: &mut App) {
-        self.0.state.replace(Some(state));
+    fn bind(&self, menu: Entity<ContextMenu>, cx: &mut App) {
         menu.update(cx, |menu, _| menu.handle = Some(Rc::downgrade(&self.0)));
         self.0.menu.replace(Some(menu));
     }
     pub fn show(&self, window: &mut Window, cx: &mut App) {
-        let state = self.0.state.borrow().clone();
-        let menu = self.0.menu.borrow().clone();
-        if let (Some(state), Some(menu)) = (state, menu) {
-            self.0.deployed.set(true);
-            state.update(cx, |state, cx| {
-                state.open = true;
-                cx.notify();
-            });
+        if self.is_deployed() {
+            return;
+        }
+        let make = self.0.make.borrow().clone();
+        if let Some(menu) = make.and_then(|make| make(window, cx)) {
+            self.bind(menu.clone(), cx);
+            self.0.open.set(true);
             menu.update(cx, |menu, cx| menu.open(window, cx));
+            let on_open = self.0.on_open.borrow().clone();
+            if let Some(on_open) = on_open {
+                on_open(window, cx);
+            }
+            self.0.notify(cx);
         }
     }
-    pub fn hide(&self, cx: &mut App) {
-        self.0.deployed.set(false);
-        let state = self.0.state.borrow().clone();
-        if let Some(state) = state {
-            state.update(cx, |state, cx| {
-                state.open = false;
-                cx.notify();
-            });
+    pub fn hide(&self, window: &mut Window, cx: &mut App) {
+        let menu = self.0.menu.borrow().clone();
+        if self.is_deployed()
+            && let Some(menu) = menu
+        {
+            menu.update(cx, |menu, cx| menu.close(window, cx));
         }
     }
     pub fn refresh_menu(
@@ -347,7 +367,25 @@ impl PopoverMenuHandle {
                 }
             });
             self.0.menu.replace(Some(menu));
+            self.0.notify(cx);
         }
+    }
+
+    fn for_element(
+        id: ElementId,
+        provided: Option<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let owner = window.use_keyed_state(id, cx, |_, _| provided.clone().unwrap_or_default());
+        let handle = provided.unwrap_or_else(|| owner.read(cx).clone());
+        if !Rc::ptr_eq(&owner.read(cx).0, &handle.0) {
+            let previous = owner.read(cx).clone();
+            previous.hide(window, cx);
+            owner.update(cx, |current, _| *current = handle.clone());
+        }
+        handle.0.owner.replace(Some(owner.downgrade()));
+        handle
     }
 }
 
@@ -431,24 +469,16 @@ impl<T: IntoElement + Clickable + Toggleable + 'static> PopoverMenu<T> {
 }
 impl<T: IntoElement + Clickable + Toggleable + 'static> RenderOnce for PopoverMenu<T> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state((self.id.clone(), "popup-state"), cx, |_, _| {
-            PopupState::default()
-        });
-        let handle_state = window.use_keyed_state((self.id.clone(), "popup-handle"), cx, |_, _| {
-            PopoverMenuHandle::default()
-        });
-        let handle = self.handle.unwrap_or_else(|| handle_state.read(cx).clone());
-        let menu = self.make.and_then(|make| make(window, cx));
-        if let Some(menu) = &menu {
-            handle.bind(state.clone(), menu.clone(), cx);
-        }
-        let is_open = state.read(cx).open;
-        let bounds = window.use_keyed_state((self.id.clone(), "popup-bounds"), cx, |_, _| {
-            Cell::new(Bounds::default())
-        });
-        let probe = bounds.clone();
+        let handle = PopoverMenuHandle::for_element(
+            (self.id.clone(), "popup").into(),
+            self.handle,
+            window,
+            cx,
+        );
+        handle.0.make.replace(self.make);
+        handle.0.on_open.replace(self.on_open);
+        let is_open = handle.is_deployed();
         let probe_handle = handle.clone();
-        let on_open = self.on_open;
         let click_handle = handle.clone();
         let trigger = self
             .trigger
@@ -457,12 +487,9 @@ impl<T: IntoElement + Clickable + Toggleable + 'static> RenderOnce for PopoverMe
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 if click_handle.is_deployed() {
-                    click_handle.hide(cx);
+                    click_handle.hide(window, cx);
                 } else {
                     click_handle.show(window, cx);
-                    if let Some(callback) = &on_open {
-                        callback(window, cx);
-                    }
                 }
             });
         let keyboard_handle = handle.clone();
@@ -479,8 +506,7 @@ impl<T: IntoElement + Clickable + Toggleable + 'static> RenderOnce for PopoverMe
             .child(trigger)
             .child(
                 canvas(
-                    move |b, _, cx| {
-                        probe.read(cx).set(b);
+                    move |b, _, _| {
                         probe_handle.0.trigger_bounds.set(Some(b));
                     },
                     |_, _, _, _| {},
@@ -489,8 +515,9 @@ impl<T: IntoElement + Clickable + Toggleable + 'static> RenderOnce for PopoverMe
                 .inset_0()
                 .size_full(),
             );
+        let menu = handle.0.menu.borrow().clone();
         if is_open && let Some(menu) = menu {
-            let b = bounds.read(cx).get();
+            let b = handle.0.trigger_bounds.get().unwrap_or_default();
             let position = b.corner(self.attach);
             root = root.child(
                 deferred(
@@ -512,7 +539,7 @@ impl<T: IntoElement + Clickable + Toggleable + 'static> RenderOnce for PopoverMe
 pub struct DropdownMenu {
     id: ElementId,
     label: SharedString,
-    menu: Entity<ContextMenu>,
+    make: MenuFactory,
     handle: Option<PopoverMenuHandle>,
     attach: Anchor,
     offset: Point<Pixels>,
@@ -523,12 +550,12 @@ impl DropdownMenu {
     pub fn new(
         id: impl Into<ElementId>,
         label: impl Into<SharedString>,
-        menu: Entity<ContextMenu>,
+        make: impl Fn(&mut Window, &mut App) -> Entity<ContextMenu> + 'static,
     ) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
-            menu,
+            make: Rc::new(move |window, cx| Some(make(window, cx))),
             handle: None,
             attach: Anchor::BottomLeft,
             offset: point(px(0.), px(0.)),
@@ -570,8 +597,8 @@ impl RenderOnce for DropdownMenu {
             .full_width(self.full)
             .attach(self.attach)
             .offset(self.offset)
-            .menu(move |_, _| Some(self.menu.clone()))
             .trigger(button);
+        popover.make = Some(self.make);
         if let Some(handle) = self.handle {
             popover = popover.with_handle(handle);
         }
@@ -613,18 +640,11 @@ impl RightClickMenu {
 }
 impl RenderOnce for RightClickMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state((self.id.clone(), "context-state"), cx, |_, _| {
-            PopupState::default()
-        });
-        let handle = window
-            .use_keyed_state((self.id.clone(), "context-handle"), cx, |_, _| {
-                PopoverMenuHandle::default()
-            })
-            .read(cx)
-            .clone();
-        let open = state.read(cx).open;
+        let handle =
+            PopoverMenuHandle::for_element((self.id.clone(), "context").into(), None, window, cx);
+        handle.0.make.replace(self.make);
+        let open = handle.is_deployed();
         let trigger = self.trigger.expect("context menu trigger")(open, window, cx);
-        let click_state = state.clone();
         let click_handle = handle.clone();
         let mut root = div()
             .id(self.id)
@@ -632,18 +652,16 @@ impl RenderOnce for RightClickMenu {
             .relative()
             .child(trigger)
             .on_mouse_down(MouseButton::Right, move |event, window, cx| {
-                if let Some(menu) = self.make.as_ref().and_then(|make| make(window, cx)) {
-                    click_state.update(cx, |state, _| state.position = Some(event.position));
-                    click_handle.bind(click_state.clone(), menu, cx);
-                    click_handle.show(window, cx);
-                    cx.stop_propagation();
-                }
+                click_handle.hide(window, cx);
+                click_handle.0.position.set(Some(event.position));
+                click_handle.show(window, cx);
+                cx.stop_propagation();
             });
         if open && let Some(menu) = handle.0.menu.borrow().clone() {
             root = root.child(
                 deferred(
                     anchored()
-                        .position(state.read(cx).position.unwrap_or_default())
+                        .position(handle.0.position.get().unwrap_or_default())
                         .snap_to_window_with_margin(px(8.))
                         .child(menu),
                 )
@@ -665,9 +683,10 @@ mod tests {
     }
     impl Render for MenuExample {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let menu = self.menu.clone();
             div().size_full().child(
                 div().debug_selector(|| "trigger".into()).w(px(180.)).child(
-                    DropdownMenu::new("choices", "Choose", self.menu.clone())
+                    DropdownMenu::new("choices", "Choose", move |_, _| menu.clone())
                         .handle(self.handle.clone())
                         .full_width(true),
                 ),
@@ -714,6 +733,22 @@ mod tests {
 
         visual.simulate_click(trigger, Modifiers::none());
         assert!(handle.is_deployed());
+        visual.update(|window, cx| {
+            handle.show(window, cx);
+            handle.hide(window, cx);
+            assert!(
+                previous.is_focused(window),
+                "repeated show must retain the original focus target"
+            );
+        });
+        visual.simulate_click(trigger, Modifiers::none());
+        visual.simulate_keystrokes("tab");
+        assert!(
+            !handle.is_deployed(),
+            "Tab dismisses the menu instead of focusing a separate row"
+        );
+        assert_eq!(invoked.get(), 2, "Tab must not invoke an item");
+        visual.simulate_click(trigger, Modifiers::none());
         visual.simulate_click(trigger, Modifiers::none());
         assert!(
             !handle.is_deployed(),
@@ -726,5 +761,83 @@ mod tests {
         visual.simulate_click(trigger, Modifiers::none());
         visual.simulate_click(point(px(450.), px(350.)), Modifiers::none());
         assert!(!handle.is_deployed(), "click outside dismisses the menu");
+    }
+
+    struct FreshMenu {
+        handle: PopoverMenuHandle,
+        builds: Rc<Cell<usize>>,
+        invoked: Rc<Cell<usize>>,
+        background_clicks: Rc<Cell<usize>>,
+    }
+    impl Render for FreshMenu {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let builds = self.builds.clone();
+            let invoked = self.invoked.clone();
+            let clicks = self.background_clicks.clone();
+            div()
+                .size_full()
+                .relative()
+                .child(div().absolute().inset_0().on_mouse_down(
+                    MouseButton::Left,
+                    move |_, _, _| {
+                        clicks.set(clicks.get() + 1);
+                    },
+                ))
+                .child(
+                    DropdownMenu::new("fresh", "Choose", move |window, cx| {
+                        builds.set(builds.get() + 1);
+                        let first = invoked.clone();
+                        let last = invoked.clone();
+                        ContextMenu::build(window, cx, |menu, _, _| {
+                            menu.entry("First", None, move |_, _| first.set(1)).entry(
+                                "Last",
+                                None,
+                                move |_, _| last.set(2),
+                            )
+                        })
+                    })
+                    .handle(self.handle.clone()),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn fresh_menus_preserve_navigation_and_block_background_clicks(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Popup lifecycle test", cx));
+        let handle = PopoverMenuHandle::default();
+        let builds = Rc::new(Cell::new(0));
+        let invoked = Rc::new(Cell::new(0));
+        let background = Rc::new(Cell::new(0));
+        let root = cx.open_window(size(px(500.), px(400.)), |_, _| FreshMenu {
+            handle: handle.clone(),
+            builds: builds.clone(),
+            invoked: invoked.clone(),
+            background_clicks: background.clone(),
+        });
+        let mut visual = VisualTestContext::from_window(root.into(), cx);
+        assert_eq!(builds.get(), 0, "closed menus must not run their factory");
+        let trigger = point(px(25.), px(12.));
+        visual.simulate_click(trigger, Modifiers::none());
+        visual.simulate_keystrokes("down");
+        root.update(&mut visual, |_, _, cx| cx.notify()).unwrap();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(builds.get(), 1, "redrawing must retain the active menu");
+        visual.simulate_keystrokes("enter");
+        assert_eq!(
+            invoked.get(),
+            2,
+            "redrawing must preserve focus and keyboard selection"
+        );
+
+        visual.simulate_click(trigger, Modifiers::none());
+        let before = background.get();
+        let menu = visual.debug_bounds("context-menu").unwrap();
+        visual.simulate_click(menu.origin + point(px(30.), px(15.)), Modifiers::none());
+        assert_eq!(invoked.get(), 1, "clicking First should invoke First");
+        assert_eq!(
+            background.get(),
+            before,
+            "menu clicks must not reach the canvas behind it"
+        );
     }
 }

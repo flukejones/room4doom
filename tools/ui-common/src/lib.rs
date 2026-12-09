@@ -101,6 +101,7 @@ pub fn titlebar(title: impl Into<SharedString>, cx: &App) -> gpui::Div {
         .items_center()
         .justify_center()
         .bg(cx.theme().colors().title_bar_background)
+        .text_color(cx.theme().colors().text)
         .window_control_area(WindowControlArea::Drag)
         .child(title.into())
 }

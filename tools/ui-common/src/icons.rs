@@ -1,7 +1,9 @@
 //! Small application-owned vector icons. No font glyphs or external icon assets.
 
 use crate::widgets::Color;
-use gpui::{App, IntoElement, PathBuilder, RenderOnce, Window, canvas, point, prelude::*, px};
+use gpui::{
+    App, IntoElement, PathBuilder, Pixels, Point, RenderOnce, Window, canvas, point, prelude::*, px,
+};
 
 #[derive(Clone, Copy)]
 pub enum IconName {
@@ -35,40 +37,49 @@ pub enum IconSize {
 #[derive(IntoElement)]
 pub struct Icon {
     name: IconName,
-    size: f32,
-    color: Color,
+    size: IconSize,
+    color: Option<Color>,
 }
 impl Icon {
     pub fn new(name: IconName) -> Self {
         Self {
             name,
-            size: 16.,
-            color: Color::Default,
+            size: IconSize::Small,
+            color: None,
         }
     }
     pub fn size(mut self, size: IconSize) -> Self {
-        self.size = match size {
-            IconSize::XSmall => 12.,
-            IconSize::Small => 16.,
-        };
+        self.size = size;
         self
     }
     pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
 }
 
 impl Icon {
-    fn paint(self, bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &App) {
+    fn paint(self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &App) {
+        let path = self.build_path(bounds.origin);
+        let color = self
+            .color
+            .map_or_else(|| window.text_style().color, |color| color.resolve(cx));
+        window.paint_path(path, color);
+    }
+
+    fn pixels(&self) -> f32 {
+        match self.size {
+            IconSize::XSmall => 12.,
+            IconSize::Small => 16.,
+        }
+    }
+
+    fn build_path(&self, origin: Point<Pixels>) -> gpui::Path {
+        let size = px(self.pixels());
         let mut builder = PathBuilder::stroke(px(1.5));
+        builder.translate(origin);
         let mut stroke = |points: &[[f32; 2]]| {
-            let p = |v: [f32; 2]| {
-                point(
-                    bounds.left() + bounds.size.width * (v[0] / 24.),
-                    bounds.top() + bounds.size.height * (v[1] / 24.),
-                )
-            };
+            let p = |v: [f32; 2]| point(size * (v[0] / 24.), size * (v[1] / 24.));
             if let Some((&first, rest)) = points.split_first() {
                 builder.move_to(p(first));
                 for &v in rest {
@@ -152,15 +163,13 @@ impl Icon {
                 stroke(&[[10., 12.], [14., 12.]]);
             }
         }
-        if let Ok(path) = builder.build() {
-            window.paint_path(path, self.color.resolve(cx));
-        }
+        builder.build().expect("fixed icon strokes tessellate")
     }
 }
 
 impl RenderOnce for Icon {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let size = px(self.size);
+        let size = px(self.pixels());
         canvas(
             |_, _, _| (),
             move |bounds, _, window, cx| self.paint(bounds, window, cx),

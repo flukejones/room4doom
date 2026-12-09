@@ -114,32 +114,34 @@ impl TextureEditor {
             .into_any_element()
     }
 
-    fn colormap_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn colormap_menu(&self, cx: &Context<Self>) -> AnyElement {
         let selected = self.colormap;
         let weak = cx.weak_entity();
-        let menu = ContextMenu::build(window, cx, move |mut menu, _, _| {
-            for level in std::iter::once(None).chain((0..32).map(Some)) {
-                let label =
-                    level.map_or_else(|| "Full bright".into(), |n| format!("Light level {n}"));
-                let weak = weak.clone();
-                menu = menu.toggleable_entry(
-                    label,
-                    level == selected,
-                    IconPosition::Start,
-                    None,
-                    move |window, cx| {
-                        weak.update(cx, |this, cx| {
-                            this.flush_inputs(window, cx);
-                            this.colormap = level;
-                            this.focus(window, cx);
-                            this.refresh_preview(cx);
-                        })
-                        .ok();
-                    },
-                );
-            }
-            menu
-        });
+        let make = move |window: &mut Window, cx: &mut gpui::App| {
+            ContextMenu::build(window, cx, |mut menu, _, _| {
+                for level in std::iter::once(None).chain((0..32).map(Some)) {
+                    let label =
+                        level.map_or_else(|| "Full bright".into(), |n| format!("Light level {n}"));
+                    let weak = weak.clone();
+                    menu = menu.toggleable_entry(
+                        label,
+                        level == selected,
+                        IconPosition::Start,
+                        None,
+                        move |window, cx| {
+                            weak.update(cx, |this, cx| {
+                                this.flush_inputs(window, cx);
+                                this.colormap = level;
+                                this.focus(window, cx);
+                                this.refresh_preview(cx);
+                            })
+                            .ok();
+                        },
+                    );
+                }
+                menu
+            })
+        };
         let label = selected.map_or_else(|| "Full bright".into(), |n| format!("Light level {n}"));
         div()
             .flex()
@@ -147,7 +149,7 @@ impl TextureEditor {
             .gap_2()
             .child(div().w(px(80.0)).child(Label::new("Colormap")))
             .child(
-                DropdownMenu::new("texture-colormap", label, menu)
+                DropdownMenu::new("texture-colormap", label, make)
                     .attach(Anchor::BottomLeft)
                     .offset(point(px(0.0), px(0.0)))
                     .tab_index(0),
@@ -381,7 +383,7 @@ impl TextureEditor {
         };
         let width = self.field(Input::Width, "Width", texture_width, window, cx);
         let height = self.field(Input::Height, "Height", texture_height, window, cx);
-        let colormap = self.colormap_menu(window, cx);
+        let colormap = self.colormap_menu(cx);
         let patches = self.patch_controls(window, cx);
         div()
             .id("texture-columns-scroll")

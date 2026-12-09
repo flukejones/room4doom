@@ -211,7 +211,7 @@ impl WadBrowser {
                     .gap_2()
                     .child(Label::new("Kind"))
                     .child(
-                        DropdownMenu::new("lump-kind", label, menu)
+                        DropdownMenu::new("lump-kind", label, move |_, _| menu.clone())
                             .attach(Anchor::BottomLeft)
                             .offset(point(px(0.), px(0.))),
                     ),

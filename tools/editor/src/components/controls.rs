@@ -216,7 +216,7 @@ impl FormState {
             window,
             cx,
         );
-        DropdownMenu::new(id, label, menu)
+        DropdownMenu::new(id, label, move |_, _| menu.clone())
             .handle(handle)
             .attach(Anchor::BottomLeft)
             .offset(point(px(0.), px(0.)))
@@ -325,8 +325,8 @@ impl FormState {
             .on_a11y_action(gpui::accesskit::Action::Expand, move |_, window, cx| {
                 show_handle.show(window, cx);
             })
-            .on_a11y_action(gpui::accesskit::Action::Collapse, move |_, _, cx| {
-                hide_handle.hide(cx);
+            .on_a11y_action(gpui::accesskit::Action::Collapse, move |_, window, cx| {
+                hide_handle.hide(window, cx);
             });
         let menu_for_open = menu.clone();
         PopoverMenu::new((id, "popover"))
@@ -385,7 +385,7 @@ impl FormState {
             window,
             cx,
         );
-        DropdownMenu::new(id, label, menu)
+        DropdownMenu::new(id, label, move |_, _| menu.clone())
             .handle(handle)
             .attach(Anchor::BottomLeft)
             .offset(point(px(0.), px(0.)))
@@ -453,16 +453,15 @@ impl FormState {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<ContextMenu> {
-        let labels = labels.to_vec();
         let inputs = self.inputs.clone();
         let focus = self.focus.clone();
         ContextMenu::build(window, cx, move |mut menu, _, _| {
-            for (index, label) in labels.into_iter().enumerate() {
+            for (index, label) in labels.iter().enumerate() {
                 let callback = callback.clone();
                 let inputs = inputs.clone();
                 let focus = focus.clone();
                 menu = menu.toggleable_entry(
-                    label,
+                    label.clone(),
                     selected == Some(index),
                     IconPosition::Start,
                     None,

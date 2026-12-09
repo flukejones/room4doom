@@ -420,7 +420,7 @@ impl Render for EditorShell {
             EditorTab::Textures => self.textures.clone().into_any_element(),
             EditorTab::Project => self.wad.clone().into_any_element(),
         };
-        let menu = (!cfg!(target_os = "macos")).then(|| self.menu_bar(window, cx));
+        let menu = (!cfg!(target_os = "macos")).then(|| self.menu_bar());
         self.bind_native_actions(div(), cx)
             .id("editor-root")
             .track_focus(&self.focus)
@@ -428,6 +428,7 @@ impl Render for EditorShell {
             .relative()
             .size_full()
             .bg(background)
+            .text_color(ui_common::color(self.appearance.chrome.text))
             .text_sm()
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if this

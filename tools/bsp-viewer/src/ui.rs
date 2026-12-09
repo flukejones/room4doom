@@ -101,12 +101,9 @@ impl Controls {
                 menu
             }));
         }
-        DropdownMenu::new(
-            "theme",
-            self.theme_label.clone(),
-            self.theme_menu.clone().expect("theme menu"),
-        )
-        .full_width(true)
+        let menu = self.theme_menu.clone().expect("theme menu");
+        DropdownMenu::new("theme", self.theme_label.clone(), move |_, _| menu.clone())
+            .full_width(true)
     }
     fn button(
         &self,

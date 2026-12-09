@@ -59,18 +59,18 @@ pub enum LabelSize {
 pub struct Label {
     root: Div,
     text: SharedString,
-    color: Color,
+    color: Option<Color>,
 }
 impl Label {
     pub fn new(text: impl Into<SharedString>) -> Self {
         Self {
             root: div().text_size(px(12.)),
             text: text.into(),
-            color: Color::Default,
+            color: None,
         }
     }
     pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
     pub fn size(mut self, size: LabelSize) -> Self {
@@ -97,7 +97,7 @@ impl Styled for Label {
 impl RenderOnce for Label {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         self.root
-            .text_color(self.color.resolve(cx))
+            .when_some(self.color, |root, color| root.text_color(color.resolve(cx)))
             .child(self.text)
     }
 }
@@ -203,6 +203,10 @@ impl Button {
     }
     pub fn tab_index(mut self, index: isize) -> Self {
         self.root = self.root.tab_index(index);
+        self
+    }
+    pub fn tab_stop(mut self, stop: bool) -> Self {
+        self.root = self.root.tab_stop(stop);
         self
     }
     pub fn debug_selector(mut self, selector: impl FnOnce() -> String) -> Self {
@@ -321,13 +325,13 @@ impl RenderOnce for Button {
             }
         }
         if let Some(icon) = self.start {
-            root = root.child(icon.color(Color::Custom(foreground)));
+            root = root.child(icon);
         }
         if let Some(label) = self.label {
             root = root.child(div().min_w_0().truncate().child(label));
         }
         if let Some(icon) = self.end {
-            root = root.child(icon.color(Color::Custom(foreground)));
+            root = root.child(icon);
         }
         root
     }
@@ -561,7 +565,7 @@ impl Toggleable for ListItem {
     }
 }
 impl RenderOnce for ListItem {
-    fn render(mut self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         #[expect(
             clippy::cast_precision_loss,
             reason = "tree indentation is bounded by visible directory depth"
@@ -569,11 +573,15 @@ impl RenderOnce for ListItem {
         let indent = self.indent as f32;
         self.button.root = self.button.root.pl(self.step * indent + px(4.));
         if let Some(expanded) = self.expanded {
-            let mut arrow = Button::new("expand", "").start_icon(Icon::new(if expanded {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            }));
+            let mut arrow = Button::new("expand", "")
+                .start_icon(Icon::new(if expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                }))
+                .when(self.button.selected, |arrow| {
+                    arrow.label_color(Color::Custom(crate::accent_foreground(cx)))
+                });
             if let Some(toggle) = self.toggle {
                 arrow = arrow.on_click(move |event, window, cx| {
                     cx.stop_propagation();
@@ -605,6 +613,71 @@ impl Render for TooltipView {
             .p_1()
             .rounded_sm()
             .bg(cx.theme().colors().panel_background)
+            .text_color(cx.theme().colors().text)
             .child(Label::new(self.0.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Render, TestAppContext, VisualTestContext, rgba, size};
+
+    struct AppearanceExample;
+    impl Render for AppearanceExample {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .text_color(rgba(0xff0000ff))
+                .child(
+                    ListItem::new("selected")
+                        .toggle_state(true)
+                        .child(Label::new("Selected").underline()),
+                )
+                .child(Label::new("Explicit error").color(Color::Error).underline())
+                .child(crate::titlebar("Title", cx).h(px(32.)).underline())
+        }
+    }
+
+    #[gpui::test]
+    fn selected_labels_and_titlebars_use_themed_foregrounds(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init("Appearance test", cx));
+        let root = cx.open_window(size(px(300.), px(160.)), |_, _| AppearanceExample);
+        let mut visual = VisualTestContext::from_window(root.into(), cx);
+        for (variant, name, selected) in [
+            (crate::theme::ThemeVariant::Light, "one-light", 0xffffffff),
+            (crate::theme::ThemeVariant::Dark, "one-dark", 0x000000ff),
+        ] {
+            let (chrome, _) = crate::theme::resolve(name, variant);
+            visual.update(|window, cx| {
+                crate::apply_chrome(
+                    &chrome,
+                    matches!(variant, crate::theme::ThemeVariant::Dark),
+                    cx,
+                );
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let mut lines = window.painted_underlines();
+                lines.sort_by(|a, b| a.bounds.origin.y.partial_cmp(&b.bounds.origin.y).unwrap());
+                assert_eq!(lines.len(), 3, "each label should produce one underline");
+                assert_eq!(
+                    lines[0].color,
+                    rgba(selected).into(),
+                    "selected text must inherit the contrasting button foreground"
+                );
+                assert_eq!(
+                    lines[1].color,
+                    crate::color(chrome.error),
+                    "explicit colors must override inheritance"
+                );
+                assert_eq!(
+                    lines[2].color,
+                    crate::color(chrome.text),
+                    "titlebar text must use the theme foreground"
+                );
+            });
+        }
     }
 }
