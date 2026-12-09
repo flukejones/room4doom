@@ -50,6 +50,9 @@ pub struct ButtonCode {
     // Flag, weapon change pending.
     // If true, the next 3 bits hold weapon num.
     pub bt_change: u8,
+    /// Cycle owned weapons. With this flag, bt_change selects next (set)
+    /// or previous (clear), instead of interpreting the weapon-number bits.
+    pub bt_cycle: u8,
     // The 3bit weapon mask and shift, convenience.
     pub bt_weaponmask: u8,
     pub bt_weaponshift: u8,
@@ -78,6 +81,7 @@ pub const TIC_CMD_BUTTONS: ButtonCode = ButtonCode {
     // Flag, weapon change pending.
     // If true, the next 3 bits hold weapon num.
     bt_change: 4,
+    bt_cycle: 64,
     // The 3bit weapon mask and shift, convenience.
     bt_weaponmask: (8 + 16 + 32),
     bt_weaponshift: 3,

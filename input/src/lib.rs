@@ -45,9 +45,6 @@ pub struct InputEvents {
     /// Motion-controller input for the tic being built; the keyboard and
     /// this fold into one command rather than competing.
     pad: PadState,
-    /// Weapon the pad cycled to, since Doom's command carries a weapon
-    /// number rather than a "next" bit.
-    pad_weapon: u8,
 }
 
 impl InputEvents {
@@ -122,10 +119,6 @@ impl InputEvents {
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
         reason = "screen, input and game-state values deliberately retain their established numeric widths and rounding"
-    )]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keep the complete dispatch or geometry pass together without changing its established ordering"
     )]
     pub fn build_tic_cmd(&mut self, cfg: &InputConfigResolved) -> TicCmd {
         let mut cmd = TicCmd::default();
@@ -229,20 +222,11 @@ impl InputEvents {
             cmd.buttons |= TIC_CMD_BUTTONS.bt_use;
         }
         if pad.weapon_next || pad.weapon_prev {
-            let last = WeaponType::NumWeapons as u8 - 1;
-            self.pad_weapon = if pad.weapon_next {
-                if self.pad_weapon >= last {
-                    0
-                } else {
-                    self.pad_weapon + 1
-                }
-            } else if self.pad_weapon == 0 {
-                last
-            } else {
-                self.pad_weapon - 1
-            };
-            cmd.buttons |= TIC_CMD_BUTTONS.bt_change;
-            cmd.buttons |= self.pad_weapon << TIC_CMD_BUTTONS.bt_weaponshift;
+            cmd.buttons &= !(TIC_CMD_BUTTONS.bt_change | TIC_CMD_BUTTONS.bt_weaponmask);
+            cmd.buttons |= TIC_CMD_BUTTONS.bt_cycle;
+            if pad.weapon_next {
+                cmd.buttons |= TIC_CMD_BUTTONS.bt_change;
+            }
         }
         // Edges are spent by the tic that saw them; levels stay until
         // the next reading replaces them.
@@ -304,3 +288,44 @@ mod winit_input;
 pub use winit_input::winit_keycode_to_keycode;
 #[cfg(feature = "input-winit")]
 pub use winit_input::winit_mousebutton_to_mousebtn;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weapon_cycle_edges_survive_frames_until_spent_by_a_tic() {
+        let mut input = InputState::new((&config::InputConfig::default()).into());
+        input.events.set_pad(PadState {
+            weapon_next: true,
+            fire: true,
+            ..Default::default()
+        });
+        input.events.set_pad(PadState {
+            fire: true,
+            ..Default::default()
+        });
+        let first = input.events.build_tic_cmd(&input.config);
+        assert_ne!(first.buttons & TIC_CMD_BUTTONS.bt_cycle, 0);
+        assert_ne!(first.buttons & TIC_CMD_BUTTONS.bt_change, 0);
+        assert_ne!(first.buttons & TIC_CMD_BUTTONS.bt_attack, 0);
+        let second = input.events.build_tic_cmd(&input.config);
+        assert_eq!(
+            second.buttons & TIC_CMD_BUTTONS.bt_cycle,
+            0,
+            "the cycle edge must be consumed once"
+        );
+        assert_ne!(
+            second.buttons & TIC_CMD_BUTTONS.bt_attack,
+            0,
+            "held fire must remain active"
+        );
+        input.events.set_pad(PadState {
+            weapon_prev: true,
+            ..Default::default()
+        });
+        let previous = input.events.build_tic_cmd(&input.config);
+        assert_ne!(previous.buttons & TIC_CMD_BUTTONS.bt_cycle, 0);
+        assert_eq!(previous.buttons & TIC_CMD_BUTTONS.bt_change, 0);
+    }
+}

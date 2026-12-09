@@ -1011,6 +1011,35 @@ impl Player {
         true
     }
 
+    fn cycle_weapon(&mut self, forward: bool, mode: GameMode) {
+        let current = if self.pendingweapon < WeaponType::NumWeapons {
+            self.pendingweapon
+        } else {
+            self.status.readyweapon
+        } as usize;
+        let count = WeaponType::NumWeapons as usize;
+        for step in 1..count {
+            let index = if forward {
+                (current + step) % count
+            } else {
+                (current + count - step) % count
+            };
+            if !self.status.weaponowned[index] {
+                continue;
+            }
+            let weapon = WeaponType::try_from(u8::try_from(index).expect("weapon index fits u8"))
+                .expect("index is below NumWeapons");
+            if (mode == GameMode::Shareware
+                && matches!(weapon, WeaponType::Plasma | WeaponType::BFG))
+                || (mode != GameMode::Commercial && weapon == WeaponType::SuperShotgun)
+            {
+                continue;
+            }
+            self.pendingweapon = weapon;
+            return;
+        }
+    }
+
     #[expect(
         clippy::cast_possible_truncation,
         reason = "Doom state and fixed-point conversions deliberately retain their established packed widths and rounding"
@@ -1060,7 +1089,12 @@ impl Player {
 
         self.in_special_sector(level);
 
-        if self.cmd.buttons & TIC_CMD_BUTTONS.bt_change != 0 {
+        if self.cmd.buttons & TIC_CMD_BUTTONS.bt_cycle != 0 {
+            self.cycle_weapon(
+                self.cmd.buttons & TIC_CMD_BUTTONS.bt_change != 0,
+                level.game_mode,
+            );
+        } else if self.cmd.buttons & TIC_CMD_BUTTONS.bt_change != 0 {
             let new_weapon = (self.cmd.buttons & TIC_CMD_BUTTONS.bt_weaponmask)
                 >> TIC_CMD_BUTTONS.bt_weaponshift;
             // 3-bit weapon-select field (0..=7) — always a valid variant.
@@ -1222,5 +1256,64 @@ impl Player {
         if self.cmd.buttons & TIC_CMD_BUTTONS.bt_use != 0 {
             self.player_state = PlayerState::Reborn;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weapon_cycle_skips_missing_weapons_and_uses_the_pending_selection() {
+        let mut player = Player::default();
+        player.status.weaponowned.fill(false);
+        for weapon in [
+            WeaponType::Pistol,
+            WeaponType::Shotgun,
+            WeaponType::Chainsaw,
+            WeaponType::SuperShotgun,
+        ] {
+            player.status.weaponowned[weapon as usize] = true;
+        }
+        player.status.readyweapon = WeaponType::Pistol;
+        player.pendingweapon = WeaponType::NoChange;
+        for expected in [
+            WeaponType::Shotgun,
+            WeaponType::Chainsaw,
+            WeaponType::SuperShotgun,
+            WeaponType::Pistol,
+        ] {
+            player.cycle_weapon(true, GameMode::Commercial);
+            assert_eq!(
+                player.pendingweapon, expected,
+                "cycling must advance from the pending weapon while it is being raised or lowered"
+            );
+        }
+        player.cycle_weapon(false, GameMode::Commercial);
+        assert_eq!(player.pendingweapon, WeaponType::SuperShotgun);
+        player.status.weaponowned[WeaponType::SuperShotgun as usize] = false;
+        player.cycle_weapon(false, GameMode::Commercial);
+        assert_eq!(
+            player.pendingweapon,
+            WeaponType::Chainsaw,
+            "losing ownership of a pending weapon must not break reverse cycling"
+        );
+        player.status.weaponowned[WeaponType::Plasma as usize] = true;
+        player.status.weaponowned[WeaponType::BFG as usize] = true;
+        player.cycle_weapon(false, GameMode::Shareware);
+        assert_eq!(
+            player.pendingweapon,
+            WeaponType::Shotgun,
+            "shareware must skip unavailable weapon types even if their inventory bits were granted"
+        );
+        player.status.weaponowned.fill(false);
+        player.status.weaponowned[WeaponType::Pistol as usize] = true;
+        player.pendingweapon = WeaponType::NoChange;
+        player.cycle_weapon(true, GameMode::Commercial);
+        assert_eq!(
+            player.pendingweapon,
+            WeaponType::NoChange,
+            "a single owned weapon must not lower and raise itself"
+        );
     }
 }
