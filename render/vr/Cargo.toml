@@ -9,7 +9,7 @@ license.workspace = true
 [dependencies]
 log.workspace = true
 wgpu.workspace = true
-wgpu-hal = { version = "30", features = ["metal"] }
+wgpu-hal = { version = "31", features = ["metal"] }
 openxr-sys = "0.13.1"
 objc2 = "0.6.4"
 objc2-metal = { version = "0.3.2", default-features = false, features = [

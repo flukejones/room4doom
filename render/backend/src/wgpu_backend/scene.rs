@@ -64,6 +64,7 @@ impl GpuTargets {
                     format,
                     usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
@@ -337,6 +338,7 @@ impl Melt {
                     | wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let snapshot = make_tex("melt_snapshot");

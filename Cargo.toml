@@ -85,9 +85,8 @@ image = { version = "0.25", default-features = false }
 
 winit = "0.30"
 # Native renderers retain every desktop backend; browser WebGPU is unused.
-wgpu = { version = "30", default-features = false, features = [
+wgpu = { version = "31", default-features = false, features = [
   "std",
-  "parking_lot",
   "dx12",
   "metal",
   "gles",

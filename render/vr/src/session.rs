@@ -12,7 +12,7 @@ use openxr_sys::Handle as _;
 
 use crate::EYE_COUNT;
 use crate::actions::{Actions, ControllerState, SnapTurn};
-use crate::device::{build_wgpu, wrap_texture};
+use crate::device::{build_wgpu, define_image, wrap_texture};
 use crate::hands::{HandJoints, Hands};
 use crate::xr::{self, Instance, XrError};
 
@@ -109,10 +109,16 @@ pub struct EyeTarget<'a> {
     pub camera: EyeCamera,
 }
 
+struct SwapchainImage {
+    view: wgpu::TextureView,
+    /// Cleared since wrapping; wgpu cannot lazily clear an imported image before eyes load it.
+    defined: bool,
+}
+
 struct Swapchain {
     handle: sys::Swapchain,
-    /// One wgpu view per runtime image, indexed by the acquired index.
-    views: Vec<wgpu::TextureView>,
+    /// One per runtime image, indexed by the acquired index.
+    images: Vec<SwapchainImage>,
     /// Image acquired for the current frame.
     acquired: Option<u32>,
 }
@@ -532,6 +538,7 @@ impl Session {
             self.release_acquired();
             return Err(error.into());
         }
+        self.define_acquired_image(index);
 
         // The field of view is fixed by the optics, so the first frame that
         // reports one settles the render aspect for the session.
@@ -550,6 +557,17 @@ impl Session {
             should_render: state.should_render == sys::TRUE,
             views,
         })
+    }
+
+    /// Clears an acquired image the first time the runtime hands it over, so eye passes can load it.
+    fn define_acquired_image(&mut self, index: u32) {
+        let Some(image) = self.swapchain.images.get_mut(index as usize) else {
+            return;
+        };
+        if !image.defined {
+            define_image(&self.device, &self.queue, &image.view);
+            image.defined = true;
+        }
     }
 
     fn release_acquired(&mut self) {
@@ -575,7 +593,7 @@ impl Session {
         let p = view.pose.position;
         let q = view.pose.orientation;
         Some(EyeTarget {
-            colour: self.swapchain.views.get(index)?,
+            colour: &self.swapchain.images.get(index)?.view,
             rect: [eye as u32 * self.width, 0, self.width, self.height],
             camera: EyeCamera {
                 playspace_yaw: self.playspace_yaw,
@@ -806,7 +824,13 @@ fn make_swapchain(
 
     Ok(Swapchain {
         handle,
-        views,
+        images: views
+            .into_iter()
+            .map(|view| SwapchainImage {
+                view,
+                defined: false,
+            })
+            .collect(),
         acquired: None,
     })
 }
@@ -847,7 +871,7 @@ mod tests {
                             depth_slice: None,
                             resolve_target: None,
                             ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                load: wgpu::LoadOp::Load,
                                 store: wgpu::StoreOp::Store,
                             },
                         })],

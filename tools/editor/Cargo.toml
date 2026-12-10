@@ -25,7 +25,16 @@ simplelog.workspace = true
 gpui.workspace = true
 ui-common.workspace = true
 image.workspace = true
-wgpu.workspace = true
+# Same major as wgpu-hal below: the Metal surface interop goes through as_hal.
+wgpu = { version = "30", default-features = false, features = [
+  "std",
+  "parking_lot",
+  "dx12",
+  "metal",
+  "gles",
+  "vulkan",
+  "wgsl",
+] }
 pollster.workspace = true
 async-channel = "2"
 wad.workspace = true

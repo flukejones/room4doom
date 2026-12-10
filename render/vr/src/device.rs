@@ -66,6 +66,7 @@ pub(crate) fn build_wgpu(
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 trace: wgpu::Trace::Off,
+                default_queue: wgpu::QueueDescriptor::default(),
             },
         )
     }
@@ -148,6 +149,7 @@ pub(crate) fn wrap_texture(
         format: SWAPCHAIN_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     };
     // SAFETY: the hal texture was built from this device's backend and
     // matches the descriptor. Each eye is fully rendered before presentation.
@@ -156,9 +158,32 @@ pub(crate) fn wrap_texture(
             hal_texture,
             &descriptor,
             wgpu::TextureUses::UNINITIALIZED,
+            // Not cleared: a runtime swapchain image holds undefined contents until an eye renders into it.
+            false,
         )
     };
     Ok(texture.create_view(&wgpu::TextureViewDescriptor::default()))
+}
+
+/// Clears a wrapped image so later passes may load it; call only while the runtime has it acquired.
+pub(crate) fn define_image(device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView) {
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("vr_eye_define"),
+    });
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("vr_eye_define"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    queue.submit([encoder.finish()]);
 }
 
 #[cfg(test)]
@@ -172,76 +197,116 @@ mod tests {
 
     use super::*;
 
+    /// A one-pixel shared sRGB Metal image wrapped like a runtime swapchain image.
+    struct SharedImage {
+        _instance: wgpu::Instance,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
+        view: wgpu::TextureView,
+    }
+
+    impl SharedImage {
+        fn new() -> Self {
+            let metal = MTLCreateSystemDefaultDevice().expect("native Metal test needs a device");
+            let commands = metal
+                .newCommandQueue()
+                .expect("Metal device creates a command queue");
+            let (instance, device, queue) =
+                build_wgpu(&commands).expect("runtime Metal queue opens in wgpu");
+            let buffer = metal
+                .newBufferWithLength_options(256, MTLResourceOptions::StorageModeShared)
+                .expect("Metal allocates shared test storage");
+            let descriptor = MTLTextureDescriptor::new();
+            descriptor.setTextureType(MTLTextureType::Type2D);
+            descriptor.setPixelFormat(MTLPixelFormat::BGRA8Unorm_sRGB);
+            // SAFETY: a one-pixel target is within the device's texture limits.
+            unsafe {
+                descriptor.setWidth(1);
+                descriptor.setHeight(1);
+            }
+            descriptor.setStorageMode(MTLStorageMode::Shared);
+            descriptor.setUsage(
+                MTLTextureUsage::RenderTarget
+                    | MTLTextureUsage::ShaderRead
+                    | MTLTextureUsage::PixelFormatView,
+            );
+            let texture = buffer
+                .newTextureWithDescriptor_offset_bytesPerRow(&descriptor, 0, 256)
+                .expect("Metal maps shared sRGB image");
+            let view = wrap_texture(
+                &device,
+                (&*texture as *const ProtocolObject<dyn MTLTexture>)
+                    .cast_mut()
+                    .cast(),
+                1,
+                1,
+            )
+            .expect("runtime image wraps as a render target");
+            Self {
+                _instance: instance,
+                device,
+                queue,
+                buffer,
+                view,
+            }
+        }
+
+        fn pass(&self, load: wgpu::LoadOp<wgpu::Color>) {
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            self.queue.submit([encoder.finish()]);
+            self.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("submitted pass completes");
+        }
+
+        fn pixel(&self) -> [u8; 4] {
+            self.device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("submitted work completes");
+            // SAFETY: GPU completion precedes this read of the live shared allocation.
+            let bytes =
+                unsafe { slice::from_raw_parts(self.buffer.contents().as_ptr().cast::<u8>(), 4) };
+            bytes.try_into().expect("four bytes")
+        }
+    }
+
+    #[test]
+    fn defined_images_load_without_a_lazy_clear() {
+        let image = SharedImage::new();
+        define_image(&image.device, &image.queue, &image.view);
+        image.pass(wgpu::LoadOp::Load);
+        assert_eq!(image.pixel(), [0, 0, 0, 255]);
+    }
+
     #[test]
     fn encoded_colours_render_unchanged_into_srgb_swapchain_storage() {
-        let metal = MTLCreateSystemDefaultDevice().expect("native Metal test needs a device");
-        let commands = metal
-            .newCommandQueue()
-            .expect("Metal device creates a command queue");
-        let (_instance, device, queue) =
-            build_wgpu(&commands).expect("runtime Metal queue opens in wgpu");
-        let buffer = metal
-            .newBufferWithLength_options(256, MTLResourceOptions::StorageModeShared)
-            .expect("Metal allocates shared test storage");
-        let descriptor = MTLTextureDescriptor::new();
-        descriptor.setTextureType(MTLTextureType::Type2D);
-        descriptor.setPixelFormat(MTLPixelFormat::BGRA8Unorm_sRGB);
-        // SAFETY: a one-pixel target is within the device's texture limits.
-        unsafe {
-            descriptor.setWidth(1);
-            descriptor.setHeight(1);
-        }
-        descriptor.setStorageMode(MTLStorageMode::Shared);
-        descriptor.setUsage(
-            MTLTextureUsage::RenderTarget
-                | MTLTextureUsage::ShaderRead
-                | MTLTextureUsage::PixelFormatView,
-        );
-        let texture = buffer
-            .newTextureWithDescriptor_offset_bytesPerRow(&descriptor, 0, 256)
-            .expect("Metal maps shared sRGB image");
-        let view = wrap_texture(
-            &device,
-            (&*texture as *const ProtocolObject<dyn MTLTexture>)
-                .cast_mut()
-                .cast(),
-            1,
-            1,
-        )
-        .expect("runtime image wraps as a render target");
+        let image = SharedImage::new();
         for channel in [0_u8, 8, 16, 32, 64, 128, 192, 255] {
-            let mut encoder =
-                device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-            {
-                let value = f64::from(channel) / 255.0;
-                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color {
-                                r: value,
-                                g: value,
-                                b: value,
-                                a: 1.0,
-                            }),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                });
-            }
-            queue.submit([encoder.finish()]);
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .expect("submitted clear completes");
-            // SAFETY: GPU completion precedes this read of the live shared allocation.
-            let pixel =
-                unsafe { slice::from_raw_parts(buffer.contents().as_ptr().cast::<u8>(), 4) };
+            let value = f64::from(channel) / 255.0;
+            image.pass(wgpu::LoadOp::Clear(wgpu::Color {
+                r: value,
+                g: value,
+                b: value,
+                a: 1.0,
+            }));
             assert_eq!(
-                pixel,
-                &[channel, channel, channel, 255],
+                image.pixel(),
+                [channel, channel, channel, 255],
                 "encoded channel {channel}"
             );
         }

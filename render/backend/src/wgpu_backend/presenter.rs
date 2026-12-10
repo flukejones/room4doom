@@ -10,7 +10,9 @@
 use coarse_prof::profile;
 #[cfg(all(not(feature = "display-sdl2"), feature = "cpu-render"))]
 use pic_data::PixelFmt;
-use wgpu::CurrentSurfaceTexture::{Suboptimal, Success};
+use wgpu::CurrentSurfaceTexture::{
+    Lost, Occluded, Outdated, Suboptimal, Success, Timeout, Validation,
+};
 #[cfg(feature = "wgpu3d")]
 use wgpu3d::{GpuHandle, SceneEffects};
 
@@ -67,6 +69,7 @@ impl FrameTexture {
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Self {
@@ -165,6 +168,7 @@ fn adapter_and_device(
         memory_hints: wgpu::MemoryHints::Performance,
         experimental_features: wgpu::ExperimentalFeatures::disabled(),
         trace: wgpu::Trace::Off,
+        default_queue: wgpu::QueueDescriptor::default(),
     }))
     .expect("failed to request wgpu device");
 
@@ -471,14 +475,15 @@ impl GpuPresenter {
         }
     }
 
-    /// Acquire the next swapchain texture, reconfiguring and retrying once if the
-    /// surface is lost/outdated. `None` drops the frame.
+    /// The next swapchain texture; `None` drops the frame, when occluded, timed out or still unavailable after one reconfigure.
     fn acquire_surface(&self) -> Option<wgpu::SurfaceTexture> {
         // VR has no surface; the runtime's swapchain is the target instead.
         let surface = self.surface.as_ref()?;
         match surface.get_current_texture() {
             Success(t) | Suboptimal(t) => Some(t),
-            _ => {
+            // Metal reports Occluded while macOS hides the window, as in a full-screen transition; configure() must not run then.
+            Timeout | Occluded => None,
+            Outdated | Lost | Validation => {
                 surface.configure(&self.device, &self.config);
                 match surface.get_current_texture() {
                     Success(t) | Suboptimal(t) => Some(t),

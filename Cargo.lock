@@ -5641,7 +5641,7 @@ dependencies = [
  "ui-draw",
  "vr",
  "wad",
- "wgpu 30.0.1",
+ "wgpu 31.0.1",
  "wgpu3d",
  "wgpu3dbsp",
  "winit",
@@ -7120,8 +7120,8 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-metal 0.3.2",
  "openxr-sys",
- "wgpu 30.0.1",
- "wgpu-hal 30.0.1",
+ "wgpu 31.0.1",
+ "wgpu-hal 31.0.1",
 ]
 
 [[package]]
@@ -7787,7 +7787,7 @@ dependencies = [
  "render-common",
  "test-utils",
  "wad",
- "wgpu 30.0.1",
+ "wgpu 31.0.1",
 ]
 
 [[package]]
@@ -7802,7 +7802,7 @@ dependencies = [
  "naga 30.0.1",
  "pic-data",
  "render-common",
- "wgpu 30.0.1",
+ "wgpu 31.0.1",
 ]
 
 [[package]]
