@@ -50,7 +50,6 @@ input.workspace = true
 doom-ui.workspace = true
 gameplay.workspace = true
 glam.workspace = true
-level.workspace = true
 pic-data.workspace = true
 gamestate.workspace = true
 math.workspace = true
@@ -62,7 +61,7 @@ ui-draw.workspace = true
 sound-common.workspace = true
 sound-rodio.workspace = true
 render-common.workspace = true
-render-backend = { path = "../render/backend", default-features = false }
+render-backend.workspace = true
 vr = { workspace = true, optional = true }
 software3d = { workspace = true, optional = true }
 sdl2 = { workspace = true, optional = true }
