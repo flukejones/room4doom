@@ -6,6 +6,7 @@
 use std::env::var_os;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::fmt;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -14,6 +15,7 @@ use libloading::os::unix::{Library as UnixLibrary, RTLD_LOCAL, RTLD_NOW};
 use log::{info, warn};
 use openxr_sys as sys;
 use openxr_sys::Handle as _;
+use openxr_sys::pfn;
 
 /// The extension the Metal graphics binding lives behind.
 pub const METAL_EXTENSION: &str = "XR_KHR_metal_enable";
@@ -25,9 +27,9 @@ pub const HAND_INTERACTION_EXTENSION: &str = "XR_EXT_hand_interaction";
 
 /// The `XR_EXT_hand_tracking` entry points, resolved together.
 pub struct HandTracking {
-    pub create: sys::pfn::CreateHandTrackerEXT,
-    pub destroy: sys::pfn::DestroyHandTrackerEXT,
-    pub locate: sys::pfn::LocateHandJointsEXT,
+    pub create: pfn::CreateHandTrackerEXT,
+    pub destroy: pfn::DestroyHandTrackerEXT,
+    pub locate: pfn::LocateHandJointsEXT,
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +82,11 @@ pub fn check(what: &'static str, result: sys::Result) -> Result<(), XrError> {
     }
 }
 
+/// An array length as OpenXR's `u32` count; every array handed to the runtime here is a handful of entries.
+pub fn count(len: usize) -> u32 {
+    u32::try_from(len).expect("OpenXR arrays here hold a handful of entries")
+}
+
 /// Interns a semantic path string with the runtime.
 ///
 /// # Safety
@@ -104,10 +111,24 @@ pub fn write_name(dst: &mut [c_char], s: &str) {
     dst[n] = 0;
 }
 
+/// This application's identity as the runtime sees it.
+fn application_info(app_name: &str) -> sys::ApplicationInfo {
+    let mut info = sys::ApplicationInfo {
+        application_name: [0; sys::MAX_APPLICATION_NAME_SIZE],
+        application_version: 1,
+        engine_name: [0; sys::MAX_ENGINE_NAME_SIZE],
+        engine_version: 1,
+        api_version: sys::CURRENT_API_VERSION,
+    };
+    write_name(&mut info.application_name, app_name);
+    write_name(&mut info.engine_name, "room4doom");
+    info
+}
+
 /// Extension names the loader's runtime advertises.
 pub fn supported_extensions() -> Result<Vec<String>, XrError> {
     // SAFETY: the name matches this signature in the OpenXR ABI.
-    let enumerate_extensions: sys::pfn::EnumerateInstanceExtensionProperties =
+    let enumerate_extensions: pfn::EnumerateInstanceExtensionProperties =
         unsafe { global_proc("xrEnumerateInstanceExtensionProperties")? };
     let mut count = 0;
     // SAFETY: two-call idiom; the first pass writes only the count.
@@ -140,7 +161,7 @@ pub fn supported_extensions() -> Result<Vec<String>, XrError> {
 /// Keeps the loader alive for every resolved function pointer.
 struct Loader {
     _library: Library,
-    get_instance_proc_addr: sys::pfn::GetInstanceProcAddr,
+    get_instance_proc_addr: pfn::GetInstanceProcAddr,
 }
 
 const LOADER_PATH_VAR: &str = "OPENXR_LOADER";
@@ -153,7 +174,7 @@ fn open_loader(path: &Path) -> Result<Loader, libloading::Error> {
     let library: Library = unsafe { UnixLibrary::open(Some(path), RTLD_NOW | RTLD_LOCAL) }?.into();
     // SAFETY: this exported OpenXR symbol has the declared C ABI signature.
     let get_instance_proc_addr =
-        unsafe { *library.get::<sys::pfn::GetInstanceProcAddr>(b"xrGetInstanceProcAddr\0")? };
+        unsafe { *library.get::<pfn::GetInstanceProcAddr>(b"xrGetInstanceProcAddr\0")? };
     Ok(Loader {
         _library: library,
         get_instance_proc_addr,
@@ -205,61 +226,61 @@ unsafe fn global_proc<F>(name: &'static str) -> Result<F, XrError> {
 /// `F` must match the named function's signature; `instance` must be live
 /// or NULL for global functions.
 unsafe fn proc_addr_via<F>(
-    gipa: sys::pfn::GetInstanceProcAddr,
+    gipa: pfn::GetInstanceProcAddr,
     instance: sys::Instance,
     name: &'static str,
 ) -> Result<F, XrError> {
     let cname = CString::new(name).expect("entry-point names are ASCII literals");
-    let mut f: Option<sys::pfn::VoidFunction> = None;
+    let mut f: Option<pfn::VoidFunction> = None;
     // SAFETY: caller contract; out-param written on success.
     let result = unsafe { gipa(instance, cname.as_ptr(), &mut f) };
     check(name, result)?;
     let f = f.ok_or(XrError::MissingFunction(name))?;
     // SAFETY: the loader returns a pointer whose signature matches the name
     // it was looked up by.
-    Ok(unsafe { std::mem::transmute_copy::<sys::pfn::VoidFunction, F>(&f) })
+    Ok(unsafe { mem::transmute_copy::<pfn::VoidFunction, F>(&f) })
 }
 
 /// A live instance plus the entry points the Metal path needs.
 pub struct Instance {
     pub handle: sys::Instance,
-    pub get_metal_requirements: sys::pfn::GetMetalGraphicsRequirementsKHR,
-    pub get_system: sys::pfn::GetSystem,
-    pub enumerate_view_configuration_views: sys::pfn::EnumerateViewConfigurationViews,
-    pub create_session: sys::pfn::CreateSession,
-    pub begin_session: sys::pfn::BeginSession,
-    pub create_reference_space: sys::pfn::CreateReferenceSpace,
-    pub create_swapchain: sys::pfn::CreateSwapchain,
-    pub enumerate_swapchain_images: sys::pfn::EnumerateSwapchainImages,
-    pub acquire_swapchain_image: sys::pfn::AcquireSwapchainImage,
-    pub wait_swapchain_image: sys::pfn::WaitSwapchainImage,
-    pub release_swapchain_image: sys::pfn::ReleaseSwapchainImage,
-    pub wait_frame: sys::pfn::WaitFrame,
-    pub begin_frame: sys::pfn::BeginFrame,
-    pub end_frame: sys::pfn::EndFrame,
-    pub locate_views: sys::pfn::LocateViews,
-    pub poll_event: sys::pfn::PollEvent,
+    pub get_metal_requirements: pfn::GetMetalGraphicsRequirementsKHR,
+    pub get_system: pfn::GetSystem,
+    pub enumerate_view_configuration_views: pfn::EnumerateViewConfigurationViews,
+    pub create_session: pfn::CreateSession,
+    pub begin_session: pfn::BeginSession,
+    pub create_reference_space: pfn::CreateReferenceSpace,
+    pub create_swapchain: pfn::CreateSwapchain,
+    pub enumerate_swapchain_images: pfn::EnumerateSwapchainImages,
+    pub acquire_swapchain_image: pfn::AcquireSwapchainImage,
+    pub wait_swapchain_image: pfn::WaitSwapchainImage,
+    pub release_swapchain_image: pfn::ReleaseSwapchainImage,
+    pub wait_frame: pfn::WaitFrame,
+    pub begin_frame: pfn::BeginFrame,
+    pub end_frame: pfn::EndFrame,
+    pub locate_views: pfn::LocateViews,
+    pub poll_event: pfn::PollEvent,
     /// `XR_EXT_hand_tracking`; `None` when the runtime lacks it.
     pub hand_tracking: Option<HandTracking>,
     /// Whether `XR_EXT_hand_interaction` was enabled; required before suggesting its profile.
     pub hand_interaction: bool,
-    pub string_to_path: sys::pfn::StringToPath,
-    pub create_action_set: sys::pfn::CreateActionSet,
-    pub create_action: sys::pfn::CreateAction,
-    pub suggest_interaction_profile_bindings: sys::pfn::SuggestInteractionProfileBindings,
-    pub attach_session_action_sets: sys::pfn::AttachSessionActionSets,
-    pub sync_actions: sys::pfn::SyncActions,
-    pub get_action_state_boolean: sys::pfn::GetActionStateBoolean,
-    pub get_action_state_vector2f: sys::pfn::GetActionStateVector2f,
-    pub create_action_space: sys::pfn::CreateActionSpace,
+    pub string_to_path: pfn::StringToPath,
+    pub create_action_set: pfn::CreateActionSet,
+    pub create_action: pfn::CreateAction,
+    pub suggest_interaction_profile_bindings: pfn::SuggestInteractionProfileBindings,
+    pub attach_session_action_sets: pfn::AttachSessionActionSets,
+    pub sync_actions: pfn::SyncActions,
+    pub get_action_state_boolean: pfn::GetActionStateBoolean,
+    pub get_action_state_vector2f: pfn::GetActionStateVector2f,
+    pub create_action_space: pfn::CreateActionSpace,
     /// Core OpenXR 1.1 batch location; all input spaces must belong to the supplied session.
-    pub locate_spaces: sys::pfn::LocateSpaces,
-    pub destroy_action_set: sys::pfn::DestroyActionSet,
-    pub end_session: sys::pfn::EndSession,
-    pub destroy_session: sys::pfn::DestroySession,
-    pub destroy_space: sys::pfn::DestroySpace,
-    pub destroy_swapchain: sys::pfn::DestroySwapchain,
-    pub destroy_instance: sys::pfn::DestroyInstance,
+    pub locate_spaces: pfn::LocateSpaces,
+    pub destroy_action_set: pfn::DestroyActionSet,
+    pub end_session: pfn::EndSession,
+    pub destroy_session: pfn::DestroySession,
+    pub destroy_space: pfn::DestroySpace,
+    pub destroy_swapchain: pfn::DestroySwapchain,
+    pub destroy: pfn::DestroyInstance,
 }
 
 /// Looks up one instance entry point.
@@ -279,11 +300,11 @@ impl Instance {
         // SAFETY: the names and signatures identify core calls on this live instance.
         let (get_profile, path_to_string) = unsafe {
             (
-                proc_addr::<sys::pfn::GetCurrentInteractionProfile>(
+                proc_addr::<pfn::GetCurrentInteractionProfile>(
                     self.handle,
                     "xrGetCurrentInteractionProfile",
                 )?,
-                proc_addr::<sys::pfn::PathToString>(self.handle, "xrPathToString")?,
+                proc_addr::<pfn::PathToString>(self.handle, "xrPathToString")?,
             )
         };
         for user in ["/user/hand/left", "/user/hand/right"] {
@@ -309,7 +330,7 @@ impl Instance {
                 path_to_string(
                     self.handle,
                     state.interaction_profile,
-                    name.len() as u32,
+                    count(name.len()),
                     &mut length,
                     name.as_mut_ptr(),
                 )
@@ -337,28 +358,18 @@ impl Instance {
             .collect();
         let ext_ptrs: Vec<*const c_char> = names.iter().map(|n| n.as_ptr()).collect();
 
-        let mut app_info = sys::ApplicationInfo {
-            application_name: [0; sys::MAX_APPLICATION_NAME_SIZE],
-            application_version: 1,
-            engine_name: [0; sys::MAX_ENGINE_NAME_SIZE],
-            engine_version: 1,
-            api_version: sys::CURRENT_API_VERSION,
-        };
-        write_name(&mut app_info.application_name, app_name);
-        write_name(&mut app_info.engine_name, "room4doom");
-
         let info = sys::InstanceCreateInfo {
             ty: sys::InstanceCreateInfo::TYPE,
             next: std::ptr::null(),
             create_flags: sys::InstanceCreateFlags::EMPTY,
-            application_info: app_info,
+            application_info: application_info(app_name),
             enabled_api_layer_count: 0,
             enabled_api_layer_names: std::ptr::null(),
-            enabled_extension_count: ext_ptrs.len() as u32,
+            enabled_extension_count: count(ext_ptrs.len()),
             enabled_extension_names: ext_ptrs.as_ptr(),
         };
         // SAFETY: the name matches this signature in the OpenXR ABI.
-        let create_instance: sys::pfn::CreateInstance = unsafe { global_proc("xrCreateInstance")? };
+        let create_instance: pfn::CreateInstance = unsafe { global_proc("xrCreateInstance")? };
         let mut handle = sys::Instance::NULL;
         // SAFETY: info is fully initialised and outlives the call.
         check("xrCreateInstance", unsafe {
@@ -367,7 +378,7 @@ impl Instance {
 
         // SAFETY: the live instance supports this core entry point.
         let destroy_instance =
-            unsafe { proc_addr::<sys::pfn::DestroyInstance>(handle, "xrDestroyInstance")? };
+            unsafe { proc_addr::<pfn::DestroyInstance>(handle, "xrDestroyInstance")? };
         let resolved = (|| {
             // SAFETY: instance is live; each name matches the stored signature.
             unsafe {
@@ -420,7 +431,7 @@ impl Instance {
                     destroy_session: proc_addr(handle, "xrDestroySession")?,
                     destroy_space: proc_addr(handle, "xrDestroySpace")?,
                     destroy_swapchain: proc_addr(handle, "xrDestroySwapchain")?,
-                    destroy_instance,
+                    destroy: destroy_instance,
                 })
             }
         })();
@@ -514,7 +525,7 @@ impl Instance {
 impl Drop for Instance {
     fn drop(&mut self) {
         // SAFETY: the owning session destroys its child handles before dropping the instance.
-        let result = unsafe { (self.destroy_instance)(self.handle) };
+        let result = unsafe { (self.destroy)(self.handle) };
         if result != sys::Result::SUCCESS {
             warn!("vr: xrDestroyInstance failed: {result:?}");
         }
@@ -532,7 +543,7 @@ mod tests {
             let instance = Instance::new("room4doom-loader-test")?;
             // SAFETY: the instance is live; unsupported names must return no function pointer.
             let result = unsafe {
-                proc_addr::<sys::pfn::VoidFunction>(instance.handle, "xrRoom4DoomUnsupported")
+                proc_addr::<pfn::VoidFunction>(instance.handle, "xrRoom4DoomUnsupported")
             };
             assert!(matches!(result, Err(XrError::Call { result, .. })
                 if result == sys::Result::ERROR_FUNCTION_UNSUPPORTED.into_raw()));

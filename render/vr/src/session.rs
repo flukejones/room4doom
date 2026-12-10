@@ -1,7 +1,7 @@
 //! Session lifetime, swapchain, and the per-frame loop.
 
 use std::ffi::c_void;
-use std::fmt;
+use std::{array, fmt, ptr};
 
 use log::{info, warn};
 use objc2::rc::Retained;
@@ -211,7 +211,11 @@ impl Session {
             return [0.0; 3];
         };
         let (a, b) = (views[0].pose.position, views[1].pose.position);
-        [(a.x + b.x) * 0.5, (a.y + b.y) * 0.5, (a.z + b.z) * 0.5]
+        [
+            f32::midpoint(a.x, b.x),
+            f32::midpoint(a.y, b.y),
+            f32::midpoint(a.z, b.z),
+        ]
     }
 
     /// Whether a UI plane is showing, which layers the menu action set over
@@ -255,6 +259,10 @@ impl Session {
     /// space — the shape the image must fill, which is the headset's field
     /// of view and not its pixel count. Falls back to the pixel aspect
     /// until the runtime has reported a field of view.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "eye sizes are far below f32's exact integer range"
+    )]
     pub fn fov_aspect(&self) -> f32 {
         self.fov_aspect
             .unwrap_or_else(|| self.width as f32 / self.height as f32)
@@ -278,12 +286,12 @@ impl Session {
 
         let binding = sys::GraphicsBindingMetalKHR {
             ty: sys::GraphicsBindingMetalKHR::TYPE,
-            next: std::ptr::null(),
+            next: ptr::null(),
             command_queue: Retained::as_ptr(&mtl_queue) as *mut c_void,
         };
         let create_info = sys::SessionCreateInfo {
             ty: sys::SessionCreateInfo::TYPE,
-            next: std::ptr::from_ref(&binding).cast(),
+            next: ptr::from_ref(&binding).cast(),
             create_flags: sys::SessionCreateFlags::EMPTY,
             system_id: system,
         };
@@ -295,7 +303,7 @@ impl Session {
 
         let space_info = sys::ReferenceSpaceCreateInfo {
             ty: sys::ReferenceSpaceCreateInfo::TYPE,
-            next: std::ptr::null(),
+            next: ptr::null(),
             reference_space_type: sys::ReferenceSpaceType::LOCAL,
             pose_in_reference_space: identity_pose(),
         };
@@ -305,8 +313,13 @@ impl Session {
             (instance.create_reference_space)(handle, &space_info, &mut space)
         })?;
 
-        let swapchain =
-            make_swapchain(&instance, handle, &device, width * EYE_COUNT as u32, height)?;
+        let swapchain = make_swapchain(
+            &instance,
+            handle,
+            &device,
+            width * xr::count(EYE_COUNT),
+            height,
+        )?;
 
         info!("vr: session up, {width}x{height} per eye");
         let mut session = Self {
@@ -383,7 +396,7 @@ impl Session {
         // One buffer for the drain: it is 4KB, and this runs every frame.
         let mut buf = sys::EventDataBuffer {
             ty: sys::EventDataBuffer::TYPE,
-            next: std::ptr::null(),
+            next: ptr::null(),
             varying: [0; 4000],
         };
         loop {
@@ -405,7 +418,7 @@ impl Session {
             }
             // SAFETY: the type tag identifies the payload.
             let changed = unsafe {
-                std::ptr::from_ref(&buf)
+                ptr::from_ref(&buf)
                     .cast::<sys::EventDataSessionStateChanged>()
                     .read()
             };
@@ -413,7 +426,7 @@ impl Session {
                 sys::SessionState::READY => {
                     let begin = sys::SessionBeginInfo {
                         ty: sys::SessionBeginInfo::TYPE,
-                        next: std::ptr::null(),
+                        next: ptr::null(),
                         primary_view_configuration_type: sys::ViewConfigurationType::PRIMARY_STEREO,
                     };
                     // SAFETY: info outlives the call.
@@ -424,8 +437,7 @@ impl Session {
                     info!("vr: session running");
                 }
                 sys::SessionState::STOPPING => {
-                    // The spec's stop handshake: the app must answer
-                    // STOPPING with xrEndSession.
+                    // SAFETY: the session stays live until `Drop`; the spec requires answering STOPPING with xrEndSession.
                     xr::check("xrEndSession", unsafe {
                         (self.instance.end_session)(self.handle)
                     })?;
@@ -451,14 +463,14 @@ impl Session {
         }
         let mut state = sys::FrameState {
             ty: sys::FrameState::TYPE,
-            next: std::ptr::null_mut(),
+            next: ptr::null_mut(),
             predicted_display_time: sys::Time::from_nanos(0),
             predicted_display_period: sys::Duration::from_nanos(0),
             should_render: sys::FALSE,
         };
         let wait = sys::FrameWaitInfo {
             ty: sys::FrameWaitInfo::TYPE,
-            next: std::ptr::null(),
+            next: ptr::null(),
         };
         // SAFETY: out struct is initialised; the runtime paces this call.
         xr::check("xrWaitFrame", unsafe {
@@ -466,7 +478,7 @@ impl Session {
         })?;
         let begin = sys::FrameBeginInfo {
             ty: sys::FrameBeginInfo::TYPE,
-            next: std::ptr::null(),
+            next: ptr::null(),
         };
         // SAFETY: session is live.
         xr::check("xrBeginFrame", unsafe {
@@ -519,16 +531,12 @@ impl Session {
         let mut index = 0;
         // SAFETY: the swapchain is live and the output is written on success.
         xr::check("xrAcquireSwapchainImage", unsafe {
-            (self.instance.acquire_swapchain_image)(
-                self.swapchain.handle,
-                std::ptr::null(),
-                &mut index,
-            )
+            (self.instance.acquire_swapchain_image)(self.swapchain.handle, ptr::null(), &mut index)
         })?;
         self.swapchain.acquired = Some(index);
         let wait = sys::SwapchainImageWaitInfo {
             ty: sys::SwapchainImageWaitInfo::TYPE,
-            next: std::ptr::null(),
+            next: ptr::null(),
             timeout: sys::Duration::INFINITE,
         };
         // SAFETY: the wait info outlives the call.
@@ -574,7 +582,7 @@ impl Session {
         if self.swapchain.acquired.take().is_some() {
             // SAFETY: the swapchain is live and its image was acquired.
             let released = xr::check("xrReleaseSwapchainImage", unsafe {
-                (self.instance.release_swapchain_image)(self.swapchain.handle, std::ptr::null())
+                (self.instance.release_swapchain_image)(self.swapchain.handle, ptr::null())
             });
             if let Err(error) = released {
                 warn!("vr: {error}");
@@ -588,13 +596,14 @@ impl Session {
         if eye >= EYE_COUNT {
             return None;
         }
+        let column = u32::try_from(eye).ok()?;
         let index = self.swapchain.acquired? as usize;
         let view = frame.views.get(eye)?;
         let p = view.pose.position;
         let q = view.pose.orientation;
         Some(EyeTarget {
             colour: &self.swapchain.images.get(index)?.view,
-            rect: [eye as u32 * self.width, 0, self.width, self.height],
+            rect: [column * self.width, 0, self.width, self.height],
             camera: EyeCamera {
                 playspace_yaw: self.playspace_yaw,
                 position: [p.x, p.y, p.z],
@@ -615,17 +624,22 @@ impl Session {
     pub fn end_frame(&mut self, frame: &FrameContext) -> Result<(), VrError> {
         self.release_acquired();
 
+        let mut column = 0;
         let projection_views: [sys::CompositionLayerProjectionView; EYE_COUNT] =
-            std::array::from_fn(|i| sys::CompositionLayerProjectionView {
+            array::from_fn(|i| sys::CompositionLayerProjectionView {
                 ty: sys::CompositionLayerProjectionView::TYPE,
-                next: std::ptr::null(),
+                next: ptr::null(),
                 pose: frame.views[i].pose,
                 fov: frame.views[i].fov,
                 sub_image: sys::SwapchainSubImage {
                     swapchain: self.swapchain.handle,
                     image_rect: sys::Rect2Di {
                         offset: sys::Offset2Di {
-                            x: i as i32 * self.width as i32,
+                            x: {
+                                let x = column;
+                                column += self.width as i32;
+                                x
+                            },
                             y: 0,
                         },
                         extent: sys::Extent2Di {
@@ -638,17 +652,16 @@ impl Session {
             });
         let layer = sys::CompositionLayerProjection {
             ty: sys::CompositionLayerProjection::TYPE,
-            next: std::ptr::null(),
+            next: ptr::null(),
             layer_flags: sys::CompositionLayerFlags::EMPTY,
             space: self.space,
-            view_count: EYE_COUNT as u32,
+            view_count: xr::count(EYE_COUNT),
             views: projection_views.as_ptr(),
         };
-        let layers: [*const sys::CompositionLayerBaseHeader; 1] =
-            [std::ptr::from_ref(&layer).cast()];
+        let layers: [*const sys::CompositionLayerBaseHeader; 1] = [ptr::from_ref(&layer).cast()];
         let end = sys::FrameEndInfo {
             ty: sys::FrameEndInfo::TYPE,
-            next: std::ptr::null(),
+            next: ptr::null(),
             display_time: sys::Time::from_nanos(frame.display_time_ns),
             environment_blend_mode: sys::EnvironmentBlendMode::OPAQUE,
             layer_count: 1,
@@ -667,19 +680,19 @@ impl Session {
     ) -> Result<([sys::View; EYE_COUNT], sys::ViewStateFlags), VrError> {
         let locate = sys::ViewLocateInfo {
             ty: sys::ViewLocateInfo::TYPE,
-            next: std::ptr::null(),
+            next: ptr::null(),
             view_configuration_type: sys::ViewConfigurationType::PRIMARY_STEREO,
             display_time: at,
             space: self.space,
         };
         let mut state = sys::ViewState {
             ty: sys::ViewState::TYPE,
-            next: std::ptr::null_mut(),
+            next: ptr::null_mut(),
             view_state_flags: sys::ViewStateFlags::EMPTY,
         };
         let mut views = [sys::View {
             ty: sys::View::TYPE,
-            next: std::ptr::null_mut(),
+            next: ptr::null_mut(),
             pose: identity_pose(),
             fov: sys::Fovf {
                 angle_left: 0.0,
@@ -695,7 +708,7 @@ impl Session {
                 self.handle,
                 &locate,
                 &mut state,
-                EYE_COUNT as u32,
+                xr::count(views.len()),
                 &mut count,
                 views.as_mut_ptr(),
             )
@@ -772,7 +785,7 @@ fn make_swapchain(
 ) -> Result<Swapchain, VrError> {
     let create_info = sys::SwapchainCreateInfo {
         ty: sys::SwapchainCreateInfo::TYPE,
-        next: std::ptr::null(),
+        next: ptr::null(),
         create_flags: sys::SwapchainCreateFlags::EMPTY,
         usage_flags: sys::SwapchainUsageFlags::COLOR_ATTACHMENT | sys::SwapchainUsageFlags::SAMPLED,
         format: MTL_BGRA8_UNORM_SRGB,
@@ -792,13 +805,13 @@ fn make_swapchain(
     let mut count = 0;
     // SAFETY: two-call idiom; first pass writes only the count.
     xr::check("xrEnumerateSwapchainImages", unsafe {
-        (instance.enumerate_swapchain_images)(handle, 0, &mut count, std::ptr::null_mut())
+        (instance.enumerate_swapchain_images)(handle, 0, &mut count, ptr::null_mut())
     })?;
     let mut images = vec![
         sys::SwapchainImageMetalKHR {
             ty: sys::SwapchainImageMetalKHR::TYPE,
-            next: std::ptr::null_mut(),
-            texture: std::ptr::null_mut(),
+            next: ptr::null_mut(),
+            texture: ptr::null_mut(),
         };
         count as usize
     ];

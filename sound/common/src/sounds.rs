@@ -124,12 +124,12 @@ impl TryFrom<u8> for SfxName {
     type Error = u8;
 
     fn try_from(i: u8) -> Result<Self, Self::Error> {
-        if i >= SfxName::NumSfx as u8 {
+        if i >= Self::NumSfx as u8 {
             return Err(i);
         }
         // SAFETY: `SfxName` is `#[repr(u8)]` with contiguous discriminants
         // `0..NumSfx`; the bound check above guarantees `i` maps to a valid
         // variant.
-        Ok(unsafe { std::mem::transmute::<u8, SfxName>(i) })
+        Ok(unsafe { std::mem::transmute::<u8, Self>(i) })
     }
 }

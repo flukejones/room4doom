@@ -114,7 +114,7 @@ fn cmd_list(wad: &WadData, cmd: &ListCmd) {
 fn cmd_show(wad: &WadData, cmd: &ShowCmd) {
     let name = cmd.name.to_ascii_uppercase();
     let Some(lump) = wad.get_lump(&name) else {
-        eprintln!("Lump '{}' not found", name);
+        eprintln!("Lump '{name}' not found");
         std::process::exit(1);
     };
 
@@ -126,14 +126,11 @@ fn cmd_show(wad: &WadData, cmd: &ShowCmd) {
 fn cmd_extract(wad: &WadData, cmd: &ExtractCmd) {
     let name = cmd.name.to_ascii_uppercase();
     let Some(lump) = wad.get_lump(&name) else {
-        eprintln!("Lump '{}' not found", name);
+        eprintln!("Lump '{name}' not found");
         std::process::exit(1);
     };
 
-    let output = cmd
-        .output
-        .clone()
-        .unwrap_or_else(|| format!("{}.lmp", name));
+    let output = cmd.output.clone().unwrap_or_else(|| format!("{name}.lmp"));
     fs::write(&output, &lump.data).expect("Failed to write file");
     println!(
         "Extracted '{}' ({} bytes) -> {}",
@@ -144,17 +141,17 @@ fn cmd_extract(wad: &WadData, cmd: &ExtractCmd) {
 }
 
 fn cmd_info(wad: &WadData, path: &str) {
-    println!("WAD: {}", path);
+    println!("WAD: {path}");
     let wad_type = if wad
         .lumps()
         .first()
-        .is_some_and(|l| l.name.starts_with("MAP") || l.name.starts_with("E"))
+        .is_some_and(|l| l.name.starts_with("MAP") || l.name.starts_with('E'))
     {
         "PWAD"
     } else {
         "IWAD"
     };
-    println!("Type: {}", wad_type);
+    println!("Type: {wad_type}");
     println!("Lumps: {}", wad.lumps().len());
 
     // Detect map entries
@@ -250,7 +247,7 @@ fn try_show_parsed(name: &str, data: &[u8]) -> bool {
     match name {
         "UMAPINFO" | "MAPINFO" => {
             if let Ok(text) = std::str::from_utf8(data) {
-                println!("{}", text);
+                println!("{text}");
                 return true;
             }
         }
@@ -297,118 +294,31 @@ fn try_show_parsed(name: &str, data: &[u8]) -> bool {
     false
 }
 
+/// One map's lumps as JSON records.
+struct MapLumps {
+    vertexes: Vec<Value>,
+    linedefs: Vec<Value>,
+    sidedefs: Vec<Value>,
+    sectors: Vec<Value>,
+    things: Vec<Value>,
+    segments: Vec<Value>,
+    subsectors: Vec<Value>,
+    nodes: Vec<Value>,
+}
+
 fn cmd_dump(wad: &WadData, cmd: &DumpCmd) {
     let map = cmd.map.to_ascii_uppercase();
-
-    let vertexes: Vec<Value> = wad
-        .map_iter::<WadVertex>(&map, MapLump::Vertexes)
-        .map(|v| json!({"x": v.x, "y": v.y}))
-        .collect();
-
-    let linedefs: Vec<Value> = wad
-        .map_iter::<WadLineDef>(&map, MapLump::LineDefs)
-        .map(|l| {
-            json!({
-                "start_vertex": l.start_vertex,
-                "end_vertex": l.end_vertex,
-                "flags": l.flags,
-                "special": l.special,
-                "sector_tag": l.sector_tag,
-                "front_sidedef": l.front_sidedef,
-                "back_sidedef": l.back_sidedef,
-            })
-        })
-        .collect();
-
-    let sidedefs: Vec<Value> = wad
-        .map_iter::<WadSideDef>(&map, MapLump::SideDefs)
-        .map(|s| {
-            json!({
-                "x_offset": s.x_offset,
-                "y_offset": s.y_offset,
-                "upper_tex": s.upper_tex,
-                "lower_tex": s.lower_tex,
-                "middle_tex": s.middle_tex,
-                "sector": s.sector,
-            })
-        })
-        .collect();
-
-    let sectors: Vec<Value> = wad
-        .map_iter::<WadSector>(&map, MapLump::Sectors)
-        .map(|s| {
-            json!({
-                "floor_height": s.floor_height,
-                "ceil_height": s.ceil_height,
-                "floor_tex": s.floor_tex,
-                "ceil_tex": s.ceil_tex,
-                "light_level": s.light_level,
-                "type": s.kind,
-                "tag": s.tag,
-            })
-        })
-        .collect();
-
-    let things: Vec<Value> = wad
-        .map_iter::<WadThing>(&map, MapLump::Things)
-        .map(|t| {
-            json!({
-                "x": t.x,
-                "y": t.y,
-                "angle": t.angle,
-                "type": t.kind,
-                "flags": t.flags,
-            })
-        })
-        .collect();
-
-    let segments: Vec<Value> = wad
-        .map_iter::<WadSegment>(&map, MapLump::Segs)
-        .map(|s| {
-            json!({
-                "start_vertex": s.start_vertex,
-                "end_vertex": s.end_vertex,
-                "angle": s.angle,
-                "linedef": s.linedef,
-                "side": s.side,
-                "offset": s.offset,
-            })
-        })
-        .collect();
-
-    let subsectors: Vec<Value> = wad
-        .map_iter::<WadSubSector>(&map, MapLump::SubSectors)
-        .map(|s| {
-            json!({
-                "seg_count": s.seg_count,
-                "start_seg": s.start_seg,
-            })
-        })
-        .collect();
-
-    let nodes: Vec<Value> = wad
-        .map_iter::<WadNode>(&map, MapLump::Nodes)
-        .map(|n| {
-            json!({
-                "x": n.x, "y": n.y, "dx": n.dx, "dy": n.dy,
-                "bbox_right": n.bboxes[0],
-                "bbox_left": n.bboxes[1],
-                "child_right": n.children[0],
-                "child_left": n.children[1],
-            })
-        })
-        .collect();
-
+    let lumps = MapLumps::read(wad, &map);
     let result = json!({
         "map": map,
-        "vertexes": vertexes,
-        "linedefs": linedefs,
-        "sidedefs": sidedefs,
-        "sectors": sectors,
-        "things": things,
-        "segments": segments,
-        "subsectors": subsectors,
-        "nodes": nodes,
+        "vertexes": &lumps.vertexes,
+        "linedefs": &lumps.linedefs,
+        "sidedefs": &lumps.sidedefs,
+        "sectors": &lumps.sectors,
+        "things": &lumps.things,
+        "segments": &lumps.segments,
+        "subsectors": &lumps.subsectors,
+        "nodes": &lumps.nodes,
     });
 
     let output = serde_json::to_string_pretty(&result).expect("JSON serialization failed");
@@ -418,25 +328,140 @@ fn cmd_dump(wad: &WadData, cmd: &DumpCmd) {
         eprintln!(
             "Dumped {} ({} verts, {} lines, {} sides, {} sectors, {} things, {} segs, {} ssectors, {} nodes)",
             map,
-            vertexes.len(),
-            linedefs.len(),
-            sidedefs.len(),
-            sectors.len(),
-            things.len(),
-            segments.len(),
-            subsectors.len(),
-            nodes.len()
+            lumps.vertexes.len(),
+            lumps.linedefs.len(),
+            lumps.sidedefs.len(),
+            lumps.sectors.len(),
+            lumps.things.len(),
+            lumps.segments.len(),
+            lumps.subsectors.len(),
+            lumps.nodes.len()
         );
     } else {
-        println!("{}", output);
+        println!("{output}");
     }
+}
+
+impl MapLumps {
+    fn read(wad: &WadData, map: &str) -> Self {
+        let vertexes = wad
+            .map_iter::<WadVertex>(map, MapLump::Vertexes)
+            .map(|v| json!({"x": v.x, "y": v.y}))
+            .collect();
+
+        let linedefs = wad
+            .map_iter::<WadLineDef>(map, MapLump::LineDefs)
+            .map(|l| {
+                json!({
+                    "start_vertex": l.start_vertex,
+                    "end_vertex": l.end_vertex,
+                    "flags": l.flags,
+                    "special": l.special,
+                    "sector_tag": l.sector_tag,
+                    "front_sidedef": l.front_sidedef,
+                    "back_sidedef": l.back_sidedef,
+                })
+            })
+            .collect();
+
+        let sidedefs = wad
+            .map_iter::<WadSideDef>(map, MapLump::SideDefs)
+            .map(|s| {
+                json!({
+                    "x_offset": s.x_offset,
+                    "y_offset": s.y_offset,
+                    "upper_tex": s.upper_tex,
+                    "lower_tex": s.lower_tex,
+                    "middle_tex": s.middle_tex,
+                    "sector": s.sector,
+                })
+            })
+            .collect();
+
+        let sectors = wad
+            .map_iter::<WadSector>(map, MapLump::Sectors)
+            .map(|s| {
+                json!({
+                    "floor_height": s.floor_height,
+                    "ceil_height": s.ceil_height,
+                    "floor_tex": s.floor_tex,
+                    "ceil_tex": s.ceil_tex,
+                    "light_level": s.light_level,
+                    "type": s.kind,
+                    "tag": s.tag,
+                })
+            })
+            .collect();
+
+        let things = wad
+            .map_iter::<WadThing>(map, MapLump::Things)
+            .map(|t| {
+                json!({
+                    "x": t.x,
+                    "y": t.y,
+                    "angle": t.angle,
+                    "type": t.kind,
+                    "flags": t.flags,
+                })
+            })
+            .collect();
+
+        let segments = wad
+            .map_iter::<WadSegment>(map, MapLump::Segs)
+            .map(|s| {
+                json!({
+                    "start_vertex": s.start_vertex,
+                    "end_vertex": s.end_vertex,
+                    "angle": s.angle,
+                    "linedef": s.linedef,
+                    "side": s.side,
+                    "offset": s.offset,
+                })
+            })
+            .collect();
+
+        let subsectors = wad
+            .map_iter::<WadSubSector>(map, MapLump::SubSectors)
+            .map(|s| {
+                json!({
+                    "seg_count": s.seg_count,
+                    "start_seg": s.start_seg,
+                })
+            })
+            .collect();
+
+        Self {
+            vertexes,
+            linedefs,
+            sidedefs,
+            sectors,
+            things,
+            segments,
+            subsectors,
+            nodes: wad
+                .map_iter::<WadNode>(map, MapLump::Nodes)
+                .map(|n| node_json(&n))
+                .collect(),
+        }
+    }
+}
+
+/// A BSP node record; children keep their raw subsector-flag encoding.
+fn node_json(node: &WadNode) -> Value {
+    json!({
+        "x": node.x, "y": node.y, "dx": node.dx, "dy": node.dy,
+        "bbox_right": node.bboxes[0],
+        "bbox_left": node.bboxes[1],
+        "child_right": node.children[0],
+        "child_left": node.children[1],
+    })
 }
 
 fn hex_dump(data: &[u8]) {
     for (i, chunk) in data.chunks(16).enumerate() {
         print!("{:08x}  ", i * 16);
         for (j, byte) in chunk.iter().enumerate() {
-            print!("{:02x} ", byte);
+            print!("{byte:02x} ");
             if j == 7 {
                 print!(" ");
             }
@@ -454,7 +479,7 @@ fn hex_dump(data: &[u8]) {
             } else {
                 '.'
             };
-            print!("{}", c);
+            print!("{c}");
         }
         println!("|");
     }

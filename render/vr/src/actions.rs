@@ -10,6 +10,8 @@
 //! The runtime resolves the bindings, so the same actions work on any
 //! controller whose profile it knows — Touch is what we suggest.
 
+use std::ptr;
+
 use log::info;
 use openxr_sys as sys;
 use openxr_sys::Handle as _;
@@ -187,6 +189,7 @@ impl Actions {
         let fire = action(instance, gameplay, "fire", "Fire", boolean)?;
         let use_ = action(instance, gameplay, "use", "Use", boolean)?;
         let weapon_next = action(instance, gameplay, "weapon_next", "Next Weapon", boolean)?;
+        let pose = sys::ActionType::POSE_INPUT;
         let weapon_prev = action(
             instance,
             gameplay,
@@ -194,27 +197,9 @@ impl Actions {
             "Previous Weapon",
             boolean,
         )?;
-        let aim = action(
-            instance,
-            gameplay,
-            "aim",
-            "Aim",
-            sys::ActionType::POSE_INPUT,
-        )?;
-        let aim_off = action(
-            instance,
-            gameplay,
-            "aim_off",
-            "Off-hand Aim",
-            sys::ActionType::POSE_INPUT,
-        )?;
-        let grip = action(
-            instance,
-            gameplay,
-            "grip",
-            "Weapon Grip",
-            sys::ActionType::POSE_INPUT,
-        )?;
+        let aim = action(instance, gameplay, "aim", "Aim", pose)?;
+        let aim_off = action(instance, gameplay, "aim_off", "Off-hand Aim", pose)?;
+        let grip = action(instance, gameplay, "grip", "Weapon Grip", pose)?;
         let teleport = action(instance, gameplay, "teleport", "Teleport", boolean)?;
         let aim_ready = action(instance, gameplay, "aim_ready", "Aim Ready", boolean)?;
         let open_menu = action(instance, gameplay, "open_menu", "Open Menu", boolean)?;
@@ -274,22 +259,8 @@ impl Actions {
             )?;
         }
 
-        let sets = [gameplay, menu];
-        let attach = sys::SessionActionSetsAttachInfo {
-            ty: sys::SessionActionSetsAttachInfo::TYPE,
-            next: std::ptr::null(),
-            count_action_sets: sets.len() as u32,
-            action_sets: sets.as_ptr(),
-        };
-        // SAFETY: info outlives the call; the sets stay live with us.
-        xr::check("xrAttachSessionActionSets", unsafe {
-            (instance.attach_session_action_sets)(session, &attach)
-        })?;
-
-        // An action space can only be made once the sets are attached.
-        let aim_space = pose_space(instance, session, aim)?;
-        let aim_off_space = pose_space(instance, session, aim_off)?;
-        let grip_space = pose_space(instance, session, grip)?;
+        let [aim_space, aim_off_space, grip_space] =
+            attach_sets(instance, session, &[gameplay, menu], [aim, aim_off, grip])?;
         info!("vr: controllers bound, {}° snap turn", snap.degrees());
 
         Ok(Self {
@@ -334,7 +305,7 @@ impl Actions {
         ];
         let sync = sys::ActionsSyncInfo {
             ty: sys::ActionsSyncInfo::TYPE,
-            next: std::ptr::null(),
+            next: ptr::null(),
             count_active_action_sets: if ui_active { 2 } else { 1 },
             active_action_sets: sets.as_ptr(),
         };
@@ -419,7 +390,7 @@ impl Actions {
         let spaces = [self.aim_space, self.aim_off_space, self.grip_space];
         let locate = sys::SpacesLocateInfo {
             ty: sys::SpacesLocateInfo::TYPE,
-            next: std::ptr::null(),
+            next: ptr::null(),
             base_space: base,
             time: at,
             space_count: 3,
@@ -431,7 +402,7 @@ impl Actions {
         }; 3];
         let mut locations = sys::SpaceLocations {
             ty: sys::SpaceLocations::TYPE,
-            next: std::ptr::null_mut(),
+            next: ptr::null_mut(),
             location_count: 3,
             locations: data.as_mut_ptr(),
         };
@@ -497,15 +468,40 @@ fn suggest(
     let profile = unsafe { intern_path(instance, profile)? };
     let suggestion = sys::InteractionProfileSuggestedBinding {
         ty: sys::InteractionProfileSuggestedBinding::TYPE,
-        next: std::ptr::null(),
+        next: ptr::null(),
         interaction_profile: profile,
-        count_suggested_bindings: bindings.len() as u32,
+        count_suggested_bindings: xr::count(bindings.len()),
         suggested_bindings: bindings.as_ptr(),
     };
     // SAFETY: the suggestion and its bindings outlive the call.
     xr::check("xrSuggestInteractionProfileBindings", unsafe {
         (instance.suggest_interaction_profile_bindings)(instance.handle, &suggestion)
     })
+}
+
+/// Attaches every action set to the session, then makes a space for each pose action, which attachment must precede.
+fn attach_sets(
+    instance: &Instance,
+    session: sys::Session,
+    sets: &[sys::ActionSet],
+    poses: [sys::Action; 3],
+) -> Result<[sys::Space; 3], XrError> {
+    let info = sys::SessionActionSetsAttachInfo {
+        ty: sys::SessionActionSetsAttachInfo::TYPE,
+        next: ptr::null(),
+        count_action_sets: xr::count(sets.len()),
+        action_sets: sets.as_ptr(),
+    };
+    // SAFETY: info outlives the call; the sets stay live with the session.
+    xr::check("xrAttachSessionActionSets", unsafe {
+        (instance.attach_session_action_sets)(session, &info)
+    })?;
+    let [aim, aim_off, grip] = poses;
+    Ok([
+        pose_space(instance, session, aim)?,
+        pose_space(instance, session, aim_off)?,
+        pose_space(instance, session, grip)?,
+    ])
 }
 
 /// A space tracking a pose action. Legal only once the sets are attached.
@@ -516,7 +512,7 @@ fn pose_space(
 ) -> Result<sys::Space, XrError> {
     let info = sys::ActionSpaceCreateInfo {
         ty: sys::ActionSpaceCreateInfo::TYPE,
-        next: std::ptr::null(),
+        next: ptr::null(),
         action,
         subaction_path: sys::Path::NULL,
         pose_in_action_space: identity_pose(),
@@ -553,7 +549,7 @@ fn action_set(
 ) -> Result<sys::ActionSet, XrError> {
     let mut create = sys::ActionSetCreateInfo {
         ty: sys::ActionSetCreateInfo::TYPE,
-        next: std::ptr::null(),
+        next: ptr::null(),
         action_set_name: [0; sys::MAX_ACTION_SET_NAME_SIZE],
         localized_action_set_name: [0; sys::MAX_LOCALIZED_ACTION_SET_NAME_SIZE],
         priority,
@@ -584,11 +580,11 @@ fn action(
 ) -> Result<sys::Action, XrError> {
     let mut create = sys::ActionCreateInfo {
         ty: sys::ActionCreateInfo::TYPE,
-        next: std::ptr::null(),
+        next: ptr::null(),
         action_name: [0; sys::MAX_ACTION_NAME_SIZE],
         action_type: ty,
         count_subaction_paths: 0,
-        subaction_paths: std::ptr::null(),
+        subaction_paths: ptr::null(),
         localized_action_name: [0; sys::MAX_LOCALIZED_ACTION_NAME_SIZE],
     };
     write_name(&mut create.action_name, name);
@@ -604,7 +600,7 @@ fn action(
 fn get_info(action: sys::Action) -> sys::ActionStateGetInfo {
     sys::ActionStateGetInfo {
         ty: sys::ActionStateGetInfo::TYPE,
-        next: std::ptr::null(),
+        next: ptr::null(),
         action,
         subaction_path: sys::Path::NULL,
     }
@@ -626,7 +622,7 @@ fn boolean_state(
     let info = get_info(action);
     let mut state = sys::ActionStateBoolean {
         ty: sys::ActionStateBoolean::TYPE,
-        next: std::ptr::null_mut(),
+        next: ptr::null_mut(),
         current_state: sys::FALSE,
         changed_since_last_sync: sys::FALSE,
         last_change_time: sys::Time::from_nanos(0),
@@ -676,7 +672,7 @@ fn vector2(
     let info = get_info(action);
     let mut state = sys::ActionStateVector2f {
         ty: sys::ActionStateVector2f::TYPE,
-        next: std::ptr::null_mut(),
+        next: ptr::null_mut(),
         current_state: sys::Vector2f {
             x: 0.0,
             y: 0.0,

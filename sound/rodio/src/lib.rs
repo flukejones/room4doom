@@ -129,6 +129,11 @@ fn with_lock<T, R>(mutex: &Mutex<T>, name: &str, f: impl FnOnce(&mut T) -> R) ->
 }
 
 /// Convert a WAD SFX lump (8-bit unsigned PCM) to f32 mono at 44100 Hz
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "resampling indexes lump-sized sample counts, exact in f64; positions are non-negative"
+)]
 fn lump_sfx_to_f32(raw_lump: &[u8]) -> Option<Vec<f32>> {
     if raw_lump.len() < 8 {
         return None;
@@ -296,7 +301,7 @@ impl Snd {
         // This allows runtime switching between music types.
         let opl_source = OplSource::new(Arc::clone(&self.opl_state));
         sink.mixer().add(opl_source);
-        if let Some(ref gus) = self.gus_state {
+        if let Some(gus) = &self.gus_state {
             let gus_source = GusSource::new(Arc::clone(gus));
             sink.mixer().add(gus_source);
         }
@@ -392,10 +397,10 @@ impl Snd {
                 uid,
             } => self.stop_sound(uid),
             SoundAction::StopSfxAll => self.stop_sound_all(),
-            SoundAction::StartMusic(data, looping) => self.start_music(data, looping),
+            SoundAction::StartMusic(data, looping) => self.start_music(&data, looping),
             SoundAction::PauseMusic => self.pause_music(),
             SoundAction::ResumeMusic => self.resume_music(),
-            SoundAction::ChangeMusic(data, looping) => self.change_music(data, looping),
+            SoundAction::ChangeMusic(data, looping) => self.change_music(&data, looping),
             SoundAction::StopMusic => self.stop_music(),
             SoundAction::SetMusicType(t) => self.set_music_type(t),
             SoundAction::SfxVolume(v) => self.set_sfx_volume(v),
@@ -474,7 +479,7 @@ impl Snd {
             if let Some(c) = assigned {
                 mixer.channels[c] = new_state();
                 let mut o = origin;
-                o.channel = c as i32;
+                o.channel = i32::try_from(c).expect("the mixer holds a handful of channels");
                 sources[c] = o;
             }
         });
@@ -527,15 +532,19 @@ impl Snd {
 
     fn stop_sound_all(&mut self) {
         with_lock(&self.mixer, "sfx mixer", |mixer| {
-            for c in mixer.channels.iter_mut() {
+            for c in &mut mixer.channels {
                 c.active = false;
             }
         });
-        for s in self.sources.iter_mut() {
+        for s in &mut self.sources {
             *s = SoundObject::default();
         }
     }
 
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "sfx volume spans 0..=128, exact in f32"
+    )]
     fn set_sfx_volume(&mut self, volume: i32) {
         self.sfx_vol = volume;
         with_lock(&self.mixer, "sfx mixer", |mixer| {
@@ -543,16 +552,16 @@ impl Snd {
         });
     }
 
-    fn start_music(&mut self, data: Vec<u8>, looping: bool) {
+    fn start_music(&self, data: &[u8], looping: bool) {
         if data.is_empty() {
             return;
         }
         let vol = self.mus_vol.clamp(0, 128);
         match self.music_type {
             MusicType::GUS => {
-                if let Some(ref gus) = self.gus_state {
+                if let Some(gus) = &self.gus_state {
                     with_lock(gus, "GUS state", |g| {
-                        if let Err(e) = g.load_music(&data, looping) {
+                        if let Err(e) = g.load_music(data, looping) {
                             warn!("Failed to load GUS music: {e}");
                             return;
                         }
@@ -562,7 +571,7 @@ impl Snd {
             }
             MusicType::OPL2 | MusicType::OPL3 => {
                 with_lock(&self.opl_state, "OPL state", |opl| {
-                    if let Err(e) = opl.load_music(&data) {
+                    if let Err(e) = opl.load_music(data) {
                         warn!("Failed to load OPL music: {e}");
                         return;
                     }
@@ -573,10 +582,10 @@ impl Snd {
         }
     }
 
-    fn pause_music(&mut self) {
+    fn pause_music(&self) {
         match self.music_type {
             MusicType::GUS => {
-                if let Some(ref gus) = self.gus_state {
+                if let Some(gus) = &self.gus_state {
                     with_lock(gus, "GUS state", |g| g.stop_playback());
                 }
             }
@@ -586,10 +595,10 @@ impl Snd {
         }
     }
 
-    fn resume_music(&mut self) {
+    fn resume_music(&self) {
         match self.music_type {
             MusicType::GUS => {
-                if let Some(ref gus) = self.gus_state {
+                if let Some(gus) = &self.gus_state {
                     with_lock(gus, "GUS state", |g| g.start_playback(true));
                 }
             }
@@ -599,15 +608,15 @@ impl Snd {
         }
     }
 
-    fn change_music(&mut self, data: Vec<u8>, looping: bool) {
+    fn change_music(&self, data: &[u8], looping: bool) {
         self.stop_music();
         self.start_music(data, looping);
     }
 
-    fn stop_music(&mut self) {
+    fn stop_music(&self) {
         // Stop both backends to silence any previously active source
         with_lock(&self.opl_state, "OPL state", |opl| opl.stop_playback());
-        if let Some(ref gus) = self.gus_state {
+        if let Some(gus) = &self.gus_state {
             with_lock(gus, "GUS state", |g| g.stop_playback());
         }
     }
@@ -617,7 +626,7 @@ impl Snd {
         let clamped = volume.clamp(0, 128);
         match self.music_type {
             MusicType::GUS => {
-                if let Some(ref gus) = self.gus_state {
+                if let Some(gus) = &self.gus_state {
                     with_lock(gus, "GUS state", |g| g.volume = clamped);
                 }
             }

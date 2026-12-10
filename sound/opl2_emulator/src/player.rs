@@ -117,7 +117,7 @@ struct GenmidiInstrument {
 impl GenmidiInstrument {
     fn from_bytes(data: &[u8]) -> Result<Self, String> {
         if data.len() < 36 {
-            return Err("Insufficient data for instrument".to_string());
+            return Err("Insufficient data for instrument".to_owned());
         }
 
         let flags = u16::from_le_bytes([data[0], data[1]]);
@@ -147,7 +147,7 @@ impl GenmidiInstrument {
         }; 2];
 
         let mut offset = 4;
-        for voice in voices.iter_mut() {
+        for voice in &mut voices {
             voice.modulator.tremolo = data[offset];
             voice.modulator.attack = data[offset + 1];
             voice.modulator.sustain = data[offset + 2];
@@ -189,7 +189,7 @@ struct MidiEvent {
 struct OplNote {
     midi_channel: u8,
     midi_note: u8,
-    opl_channel: usize,
+    opl_channel: u8,
     note_volume: u8,
     current_instrument: GenmidiInstrument,
     instrument_voice: usize,
@@ -348,6 +348,11 @@ impl OplPlayerState {
     }
 
     /// Generate mono i16 samples into the buffer.
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "OPL samples stay inside f32's exact integer range; the clamp bounds the i16 cast"
+    )]
     pub fn generate_samples(&mut self, buffer: &mut [i16]) {
         if !self.is_playing {
             buffer.fill(0);
@@ -508,13 +513,13 @@ impl OplPlayerState {
     ///   tempo meta events
     fn parse_midi(&mut self, data: &[u8]) -> Result<(), String> {
         if data.len() < 14 {
-            return Err("Invalid MIDI data".to_string());
+            return Err("Invalid MIDI data".to_owned());
         }
 
         let mut pos = 0;
 
         if data[0..4] != *b"MThd" {
-            return Err("Not a valid MIDI file".to_string());
+            return Err("Not a valid MIDI file".to_owned());
         }
 
         pos += 4;
@@ -523,7 +528,7 @@ impl OplPlayerState {
         pos += 4;
 
         if header_length < 6 {
-            return Err("Invalid MIDI header".to_string());
+            return Err("Invalid MIDI header".to_owned());
         }
 
         let _format = u16::from_be_bytes([data[pos], data[pos + 1]]);
@@ -551,7 +556,7 @@ impl OplPlayerState {
             let mut absolute_time = 0u32;
 
             while pos < track_end {
-                let (delta_time, new_pos) = self.parse_variable_length(data, pos)?;
+                let (delta_time, new_pos) = Self::parse_variable_length(data, pos)?;
                 pos = new_pos;
                 absolute_time += delta_time;
 
@@ -599,7 +604,7 @@ impl OplPlayerState {
                         let meta_type = data[pos];
                         pos += 1;
 
-                        let (length, new_pos) = self.parse_variable_length(data, pos)?;
+                        let (length, new_pos) = Self::parse_variable_length(data, pos)?;
                         pos = new_pos;
 
                         if meta_type == 0x51 && length >= 3 && pos + 3 <= track_end {
@@ -629,17 +634,17 @@ impl OplPlayerState {
         Ok(())
     }
 
-    fn parse_variable_length(&self, data: &[u8], mut pos: usize) -> Result<(u32, usize), String> {
+    fn parse_variable_length(data: &[u8], mut pos: usize) -> Result<(u32, usize), String> {
         let mut value = 0u32;
         let mut byte;
         let mut bytes_read = 0usize;
 
         loop {
             if pos >= data.len() {
-                return Err("Unexpected end of data".to_string());
+                return Err("Unexpected end of data".to_owned());
             }
             if bytes_read >= 4 {
-                return Err("Variable-length value exceeds 4 bytes".to_string());
+                return Err("Variable-length value exceeds 4 bytes".to_owned());
             }
             byte = data[pos];
             pos += 1;
@@ -654,21 +659,26 @@ impl OplPlayerState {
     }
 
     fn stop_all_notes(&mut self) {
-        for i in 0..OPL_CHANNELS {
-            self.chip.write_reg(0xB0 + i as u32, 0);
+        for channel in (0..).take(OPL_CHANNELS) {
+            self.chip.write_reg(0xB0 + channel, 0);
         }
         self.playing_notes.clear();
         self.opl_channels.fill(false);
     }
 
-    fn allocate_opl_channel(&mut self) -> Option<usize> {
-        for (i, &used) in self.opl_channels.iter().enumerate() {
-            if !used {
-                self.opl_channels[i] = true;
-                return Some(i);
-            }
-        }
-        None
+    fn allocate_opl_channel(&mut self) -> Option<u8> {
+        let (channel, used) = (0_u8..)
+            .zip(&mut self.opl_channels)
+            .find(|(_, used)| !**used)?;
+        *used = true;
+        Some(channel)
+    }
+
+    /// Clear a voice's key-on bit and return its OPL channel to the pool.
+    fn key_off(&mut self, note: &OplNote) {
+        self.chip
+            .write_reg(0xB0 + u32::from(note.opl_channel), (note.freq >> 8) as u8);
+        self.opl_channels[usize::from(note.opl_channel)] = false;
     }
 
     /// Steal the lowest-priority active voice to free an OPL channel.
@@ -676,7 +686,7 @@ impl OplPlayerState {
     /// Priority: second voices of double-voice instruments are stolen first,
     /// then voices on higher-numbered MIDI channels. Sustained notes are never
     /// stolen.
-    fn steal_voice(&mut self, new_channel: u8) -> Option<usize> {
+    fn steal_voice(&mut self, new_channel: u8) -> Option<u8> {
         let mut best_idx = None;
         let mut best_priority = i32::MAX;
 
@@ -685,27 +695,22 @@ impl OplPlayerState {
                 continue;
             }
 
-            let priority = self.calculate_voice_priority(note, new_channel);
+            let priority = Self::voice_priority(note, new_channel);
             if priority < best_priority {
                 best_priority = priority;
                 best_idx = Some(idx);
             }
         }
 
-        if let Some(idx) = best_idx {
-            let stolen_note = self.playing_notes.remove(idx);
-            let opl_channel = stolen_note.opl_channel;
-
-            self.chip
-                .write_reg(0xB0 + opl_channel as u32, (stolen_note.freq >> 8) as u8);
-
-            Some(opl_channel)
-        } else {
-            None
-        }
+        let stolen_note = self.playing_notes.remove(best_idx?);
+        self.chip.write_reg(
+            0xB0 + u32::from(stolen_note.opl_channel),
+            (stolen_note.freq >> 8) as u8,
+        );
+        Some(stolen_note.opl_channel)
     }
 
-    fn calculate_voice_priority(&self, note: &OplNote, new_channel: u8) -> i32 {
+    fn voice_priority(note: &OplNote, new_channel: u8) -> i32 {
         if note.instrument_voice != 0 {
             return i32::MIN;
         }
@@ -717,19 +722,28 @@ impl OplPlayerState {
         i32::MAX
     }
 
-    fn allocate_or_steal_channel(&mut self, channel: u8) -> Option<usize> {
-        if let Some(opl_channel) = self.allocate_opl_channel() {
-            Some(opl_channel)
-        } else {
-            self.steal_voice(channel)
+    fn allocate_or_steal_channel(&mut self, channel: u8) -> Option<u8> {
+        self.allocate_opl_channel()
+            .or_else(|| self.steal_voice(channel))
+    }
+
+    /// Silence an OPL channel outright and return it to the pool.
+    fn free_opl_channel(&mut self, channel: u8) {
+        if let Some(used) = self.opl_channels.get_mut(usize::from(channel)) {
+            *used = false;
+            self.chip.write_reg(0xB0 + u32::from(channel), 0);
         }
     }
 
-    fn free_opl_channel(&mut self, channel: usize) {
-        if channel < OPL_CHANNELS {
-            self.opl_channels[channel] = false;
-            self.chip.write_reg(0xB0 + channel as u32, 0);
-        }
+    /// Modulator and carrier register offsets of an OPL channel's two operators.
+    fn operator_offsets(opl_channel: u8) -> (u32, u32) {
+        let channel = u32::from(opl_channel);
+        let modulator = match channel {
+            0..3 => channel,
+            3..6 => channel + 5,
+            _ => channel + 10,
+        };
+        (modulator, modulator + 3)
     }
 
     /// Program OPL registers for an instrument voice on the given channel.
@@ -741,58 +755,52 @@ impl OplPlayerState {
     /// (carrier-only volume control).
     fn setup_instrument(
         &mut self,
-        opl_channel: usize,
+        opl_channel: u8,
         instrument: &GenmidiInstrument,
         voice_num: usize,
     ) {
         let voice = &instrument.voices[voice_num];
-
-        let op1_offset = if opl_channel < 3 {
-            opl_channel
-        } else if opl_channel < 6 {
-            opl_channel + 5
-        } else {
-            opl_channel + 10
-        };
-        let op2_offset = op1_offset + 3;
+        let (modulator, carrier) = Self::operator_offsets(opl_channel);
 
         let modulating = (voice.feedback & 0x01) == 0;
 
         let carrier_level = (voice.carrier.scale & 0xC0) | 0x3F;
-        self.chip.write_reg(0x40 + op2_offset as u32, carrier_level);
-        self.chip
-            .write_reg(0x20 + op2_offset as u32, voice.carrier.tremolo);
-        self.chip
-            .write_reg(0x60 + op2_offset as u32, voice.carrier.attack);
-        self.chip
-            .write_reg(0x80 + op2_offset as u32, voice.carrier.sustain);
-        self.chip
-            .write_reg(0xE0 + op2_offset as u32, voice.carrier.waveform);
+        self.chip.write_reg(0x40 + carrier, carrier_level);
+        self.chip.write_reg(0x20 + carrier, voice.carrier.tremolo);
+        self.chip.write_reg(0x60 + carrier, voice.carrier.attack);
+        self.chip.write_reg(0x80 + carrier, voice.carrier.sustain);
+        self.chip.write_reg(0xE0 + carrier, voice.carrier.waveform);
 
         let modulator_level = if modulating {
             (voice.modulator.scale & 0xC0) | (voice.modulator.level & 0x3F)
         } else {
             (voice.modulator.scale & 0xC0) | 0x3F
         };
+        self.chip.write_reg(0x40 + modulator, modulator_level);
         self.chip
-            .write_reg(0x40 + op1_offset as u32, modulator_level);
+            .write_reg(0x20 + modulator, voice.modulator.tremolo);
         self.chip
-            .write_reg(0x20 + op1_offset as u32, voice.modulator.tremolo);
+            .write_reg(0x60 + modulator, voice.modulator.attack);
         self.chip
-            .write_reg(0x60 + op1_offset as u32, voice.modulator.attack);
+            .write_reg(0x80 + modulator, voice.modulator.sustain);
         self.chip
-            .write_reg(0x80 + op1_offset as u32, voice.modulator.sustain);
-        self.chip
-            .write_reg(0xE0 + op1_offset as u32, voice.modulator.waveform);
+            .write_reg(0xE0 + modulator, voice.modulator.waveform);
 
         self.chip
-            .write_reg(0xC0 + opl_channel as u32, voice.feedback | 0x30);
+            .write_reg(0xC0 + u32::from(opl_channel), voice.feedback | 0x30);
+    }
+
+    /// Total-level register value: the 6-bit `level` scaled by `full_volume` (at most 128), keeping `scale`'s KSL bits.
+    fn scaled_level(level: u8, scale: u8, full_volume: u8) -> u8 {
+        let loudness = u16::from(0x3F - (level & 0x3F)) * u16::from(full_volume) / 128;
+        let loudness = u8::try_from(loudness).expect("a 6-bit level scaled by at most one");
+        (0x3F - loudness) | (scale & 0xC0)
     }
 
     /// Compute and write operator volume registers for a voice.
     fn set_voice_volume(
         chip: &mut Chip,
-        opl_channel: usize,
+        opl_channel: u8,
         note_volume: u8,
         channel_volume: u8,
         expression: u8,
@@ -800,32 +808,20 @@ impl OplPlayerState {
         voice_num: usize,
     ) -> u8 {
         let voice = &instrument.voices[voice_num];
+        let (modulator, carrier) = Self::operator_offsets(opl_channel);
 
-        let op1_offset = if opl_channel < 3 {
-            opl_channel
-        } else if opl_channel < 6 {
-            opl_channel + 5
-        } else {
-            opl_channel + 10
-        };
-        let op2_offset = op1_offset + 3;
+        let combined = (u32::from(channel_volume) * u32::from(expression) * u32::from(note_volume))
+            / (127 * 127);
+        let full_volume = VOLUME_MAPPING_TABLE[combined.min(127) as usize];
 
-        let combined =
-            (channel_volume as u32 * expression as u32 * note_volume as u32) / (127 * 127);
-        let combined = combined.min(127) as usize;
-        let full_volume = VOLUME_MAPPING_TABLE[combined] as u32;
-
-        let car_level = (0x3F - (voice.carrier.level & 0x3F)) as u32;
-        let car_reg = 0x3F - (car_level * full_volume / 128) as u8;
-        let final_volume = car_reg | (voice.carrier.scale & 0xC0);
-
-        chip.write_reg(0x40 + op2_offset as u32, final_volume);
+        let final_volume =
+            Self::scaled_level(voice.carrier.level, voice.carrier.scale, full_volume);
+        chip.write_reg(0x40 + carrier, final_volume);
 
         if (voice.feedback & 0x01) != 0 {
-            let mod_level = (0x3F - (voice.modulator.level & 0x3F)) as u32;
-            let mod_reg = 0x3F - (mod_level * full_volume / 128) as u8;
-            let mod_final = mod_reg | (voice.modulator.scale & 0xC0);
-            chip.write_reg(0x40 + op1_offset as u32, mod_final);
+            let mod_final =
+                Self::scaled_level(voice.modulator.level, voice.modulator.scale, full_volume);
+            chip.write_reg(0x40 + modulator, mod_final);
         }
 
         final_volume
@@ -869,14 +865,14 @@ impl OplPlayerState {
         let actual_note = if (instrument.flags & GENMIDI_FLAG_FIXED) != 0 {
             instrument.fixed_note
         } else {
-            let mut n = note as i32 + voice.base_note_offset as i32;
+            let mut n = i32::from(note) + i32::from(voice.base_note_offset);
             while n < 0 {
                 n += 12;
             }
             while n > 95 {
                 n -= 12;
             }
-            n as u8
+            u8::try_from(n).expect("note wrapped into 0..=95")
         };
 
         let mut freq_index = 64 + (32 * actual_note as i32) + self.channels[channel as usize].bend;
@@ -894,11 +890,11 @@ impl OplPlayerState {
             (FREQUENCY_CURVE[freq_index as usize], 0)
         } else {
             let sub_index = ((freq_index - 284) % (12 * 32)) as usize;
-            let mut octave = ((freq_index - 284) / (12 * 32)) as u8;
-
-            if octave >= 7 {
-                octave = if sub_index < 5 { 7 } else { 6 };
-            }
+            let octave = match (freq_index - 284) / (12 * 32) {
+                7.. if sub_index < 5 => 7,
+                7.. => 6,
+                octave => u8::try_from(octave).expect("octaves below 7 fit a u8"),
+            };
 
             (FREQUENCY_CURVE[sub_index + 284], octave)
         };
@@ -910,27 +906,31 @@ impl OplPlayerState {
     /// after pitch bend changes).
     fn update_voice_frequency(
         &mut self,
-        opl_channel: usize,
+        opl_channel: u8,
         note: u8,
         channel: u8,
         instrument: &GenmidiInstrument,
         voice_num: usize,
     ) {
         let (freq, octave) = self.calculate_note_frequency(note, instrument, voice_num, channel);
-        let freq_value = freq | ((octave as u16) << 10);
+        let freq_value = freq | (u16::from(octave) << 10);
 
-        for playing_note in &mut self.playing_notes {
-            if playing_note.opl_channel == opl_channel {
-                if playing_note.freq != freq_value {
-                    self.chip
-                        .write_reg(0xA0 + opl_channel as u32, (freq_value & 0xFF) as u8);
-                    self.chip
-                        .write_reg(0xB0 + opl_channel as u32, ((freq_value >> 8) | 0x20) as u8);
-                    playing_note.freq = freq_value;
-                }
-                break;
-            }
+        if let Some(playing_note) = self
+            .playing_notes
+            .iter_mut()
+            .find(|playing_note| playing_note.opl_channel == opl_channel)
+            && playing_note.freq != freq_value
+        {
+            Self::key_on(&mut self.chip, opl_channel, freq_value);
+            playing_note.freq = freq_value;
         }
+    }
+
+    /// Write a voice's frequency with the key-on bit set.
+    fn key_on(chip: &mut Chip, opl_channel: u8, freq_value: u16) {
+        let channel = u32::from(opl_channel);
+        chip.write_reg(0xA0 + channel, (freq_value & 0xFF) as u8);
+        chip.write_reg(0xB0 + channel, ((freq_value >> 8) as u8) | 0x20);
     }
 
     /// Allocate an OPL channel and activate a single instrument voice.
@@ -946,40 +946,30 @@ impl OplPlayerState {
         velocity: u8,
         instrument: &GenmidiInstrument,
         voice_num: usize,
-    ) -> Option<(usize, u16, u8)> {
+    ) -> Option<(u8, u16, u8)> {
         let opl_channel = if voice_num == 0 {
             self.allocate_or_steal_channel(channel)
         } else {
             self.allocate_opl_channel()
-        };
+        }?;
+        self.setup_instrument(opl_channel, instrument, voice_num);
 
-        if let Some(opl_channel) = opl_channel {
-            self.setup_instrument(opl_channel, instrument, voice_num);
+        let channel_data = self.channels[channel as usize];
+        let reg_volume = Self::set_voice_volume(
+            &mut self.chip,
+            opl_channel,
+            velocity,
+            channel_data.volume,
+            channel_data.expression,
+            instrument,
+            voice_num,
+        );
 
-            let channel_data = self.channels[channel as usize];
-            let reg_volume = Self::set_voice_volume(
-                &mut self.chip,
-                opl_channel,
-                velocity,
-                channel_data.volume,
-                channel_data.expression,
-                instrument,
-                voice_num,
-            );
+        let (freq, octave) = self.calculate_note_frequency(note, instrument, voice_num, channel);
+        let freq_value = freq | (u16::from(octave) << 10);
+        Self::key_on(&mut self.chip, opl_channel, freq_value);
 
-            let (freq, octave) =
-                self.calculate_note_frequency(note, instrument, voice_num, channel);
-            let freq_value = freq | ((octave as u16) << 10);
-
-            self.chip
-                .write_reg(0xA0 + opl_channel as u32, (freq_value & 0xFF) as u8);
-            self.chip
-                .write_reg(0xB0 + opl_channel as u32, ((freq_value >> 8) | 0x20) as u8);
-
-            Some((opl_channel, freq_value, reg_volume))
-        } else {
-            None
-        }
+        Some((opl_channel, freq_value, reg_volume))
     }
 
     /// Handle a MIDI note-on event.
@@ -1059,12 +1049,7 @@ impl OplPlayerState {
                     i += 1;
                 } else {
                     let opl_note = self.playing_notes.remove(i);
-                    let opl_channel = opl_note.opl_channel;
-
-                    self.chip
-                        .write_reg(0xB0 + opl_channel as u32, (opl_note.freq >> 8) as u8);
-
-                    self.opl_channels[opl_channel] = false;
+                    self.key_off(&opl_note);
                 }
             } else {
                 i += 1;
@@ -1079,12 +1064,7 @@ impl OplPlayerState {
         while i < self.playing_notes.len() {
             if self.playing_notes[i].midi_channel == channel && self.playing_notes[i].sustained {
                 let opl_note = self.playing_notes.remove(i);
-                let opl_channel = opl_note.opl_channel;
-
-                self.chip
-                    .write_reg(0xB0 + opl_channel as u32, (opl_note.freq >> 8) as u8);
-
-                self.opl_channels[opl_channel] = false;
+                self.key_off(&opl_note);
             } else {
                 i += 1;
             }
@@ -1097,9 +1077,7 @@ impl OplPlayerState {
     /// all-sound-off, all-notes-off), program changes, pitch bend, and tempo
     /// meta events. Handles track looping when enabled.
     fn process_midi_events(&mut self) {
-        while self.midi_track.position < self.midi_track.events.len() {
-            let event = &self.midi_track.events[self.midi_track.position];
-
+        while let Some(&event) = self.midi_track.events.get(self.midi_track.position) {
             if self.midi_track.tick_time < event.absolute_time {
                 break;
             }
@@ -1123,112 +1101,96 @@ impl OplPlayerState {
                         self.note_off(event.channel, event.data1);
                     }
                 }
-                0xB0 => {
-                    let event_channel = event.channel;
-                    match event.data1 {
-                        7 => {
-                            self.channels[event_channel as usize].volume = event.data2;
-                            self.refresh_channel_volumes(event_channel);
-                        }
-                        11 => {
-                            self.channels[event_channel as usize].expression = event.data2;
-                            self.refresh_channel_volumes(event_channel);
-                        }
-                        64 => {
-                            let sustain_on = event.data2 >= 64;
-                            self.channels[event_channel as usize].sustain = sustain_on;
-
-                            if !sustain_on {
-                                self.release_sustained_notes(event_channel);
-                            }
-                        }
-                        120 => {
-                            let mut i = 0;
-                            while i < self.playing_notes.len() {
-                                if self.playing_notes[i].midi_channel == event_channel {
-                                    let opl_note = self.playing_notes.remove(i);
-                                    self.free_opl_channel(opl_note.opl_channel);
-                                } else {
-                                    i += 1;
-                                }
-                            }
-                        }
-                        123 => {
-                            self.channels[event_channel as usize].sustain = false;
-                            let mut i = 0;
-                            while i < self.playing_notes.len() {
-                                if self.playing_notes[i].midi_channel == event_channel {
-                                    let opl_note = self.playing_notes.remove(i);
-                                    self.free_opl_channel(opl_note.opl_channel);
-                                } else {
-                                    i += 1;
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+                0xB0 => self.control_change(event.channel, event.data1, event.data2),
                 0xC0 => {
                     self.channels[event.channel as usize].program = event.data1;
                 }
-                0xE0 => {
-                    let event_channel = event.channel;
-                    self.channels[event_channel as usize].bend = event.data2 as i32 - 64;
-
-                    let updates: Vec<_> = self
-                        .playing_notes
-                        .iter()
-                        .filter(|n| n.midi_channel == event_channel)
-                        .map(|n| {
-                            (
-                                n.opl_channel,
-                                n.midi_note,
-                                n.current_instrument,
-                                n.instrument_voice,
-                            )
-                        })
-                        .collect();
-
-                    for (opl_channel, midi_note, instrument, voice_num) in updates {
-                        self.update_voice_frequency(
-                            opl_channel,
-                            midi_note,
-                            event_channel,
-                            &instrument,
-                            voice_num,
-                        );
-                    }
-                }
+                0xE0 => self.pitch_bend(event.channel, event.data2),
                 _ => {}
             }
 
             self.midi_track.position += 1;
         }
 
-        // Check if track finished
         if self.midi_track.position >= self.midi_track.events.len() {
             if self.loop_music {
-                let mut i = 0;
-                while i < self.playing_notes.len() {
-                    let note = &self.playing_notes[i];
-                    let is_percussion = note.midi_channel == 9;
-
-                    if !is_percussion {
-                        let opl_note = self.playing_notes.remove(i);
-                        let opl_channel = opl_note.opl_channel;
-                        self.chip
-                            .write_reg(0xB0 + opl_channel as u32, (opl_note.freq >> 8) as u8);
-                        self.opl_channels[opl_channel] = false;
-                    } else {
-                        i += 1;
-                    }
-                }
-
-                self.midi_track.reset();
-                self.channels = [ChannelData::default(); 16];
+                self.restart_track();
             } else {
                 self.is_playing = false;
             }
         }
+    }
+
+    /// Apply a MIDI controller change: volume, expression, sustain, all-sound-off or all-notes-off.
+    fn control_change(&mut self, channel: u8, controller: u8, value: u8) {
+        match controller {
+            7 => {
+                self.channels[channel as usize].volume = value;
+                self.refresh_channel_volumes(channel);
+            }
+            11 => {
+                self.channels[channel as usize].expression = value;
+                self.refresh_channel_volumes(channel);
+            }
+            64 => {
+                let sustain_on = value >= 64;
+                self.channels[channel as usize].sustain = sustain_on;
+                if !sustain_on {
+                    self.release_sustained_notes(channel);
+                }
+            }
+            120 => self.silence_channel(channel),
+            123 => {
+                self.channels[channel as usize].sustain = false;
+                self.silence_channel(channel);
+            }
+            _ => {}
+        }
+    }
+
+    /// Cut every voice of a MIDI channel and free its OPL channels.
+    fn silence_channel(&mut self, channel: u8) {
+        let mut i = 0;
+        while i < self.playing_notes.len() {
+            if self.playing_notes[i].midi_channel == channel {
+                let opl_note = self.playing_notes.remove(i);
+                self.free_opl_channel(opl_note.opl_channel);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// Set a MIDI channel's bend from the event's high byte and retune its voices.
+    fn pitch_bend(&mut self, channel: u8, value: u8) {
+        self.channels[channel as usize].bend = i32::from(value) - 64;
+        for i in 0..self.playing_notes.len() {
+            let note = &self.playing_notes[i];
+            if note.midi_channel != channel {
+                continue;
+            }
+            let (opl_channel, midi_note, instrument, voice_num) = (
+                note.opl_channel,
+                note.midi_note,
+                note.current_instrument,
+                note.instrument_voice,
+            );
+            self.update_voice_frequency(opl_channel, midi_note, channel, &instrument, voice_num);
+        }
+    }
+
+    /// Release every melodic voice and rewind for the next loop; percussion rings on.
+    fn restart_track(&mut self) {
+        let mut i = 0;
+        while i < self.playing_notes.len() {
+            if self.playing_notes[i].midi_channel == 9 {
+                i += 1;
+            } else {
+                let opl_note = self.playing_notes.remove(i);
+                self.key_off(&opl_note);
+            }
+        }
+        self.midi_track.reset();
+        self.channels = [ChannelData::default(); 16];
     }
 }

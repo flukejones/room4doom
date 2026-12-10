@@ -77,7 +77,7 @@ impl Hands {
                 ty: sys::HandJointLocationsEXT::TYPE,
                 next: std::ptr::null_mut(),
                 is_active: sys::FALSE,
-                joint_count: JOINT_COUNT as u32,
+                joint_count: xr::count(raw.len()),
                 joint_locations: raw.as_mut_ptr(),
             };
             // SAFETY: info and the joint array outlive the call.

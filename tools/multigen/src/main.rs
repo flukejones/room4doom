@@ -1,14 +1,18 @@
 pub mod parse_info;
 pub mod strings;
 
-use crate::parse_info::{info_to_string, state_to_string};
-use crate::strings::*;
+use crate::parse_info::{field, info_to_string, state_to_string};
+use crate::strings::{
+    ARRAY_END_STR, CLIPPY_ALLOW, FILE_HEADER_STR, MKIND_ENUM_END, MKIND_ENUM_HEADER,
+    MOBJ_INFO_ARRAY_STR, MOBJ_INFO_HEADER_STR, MOBJ_INFO_TYPE_STR, SPRITE_ENUM_END,
+    SPRITE_ENUM_HEADER, SPRITE_NAME_ARRAY_STR, STATE_ARRAY_STR, STATE_ENUM_END, STATE_ENUM_HEADER,
+};
 use argh::FromArgs;
 use std::collections::HashMap;
-use std::error::Error;
-use std::fs::OpenOptions;
-use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::fmt::Write as _;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 // pub struct State {
 //     /// Sprite to use
@@ -52,9 +56,9 @@ struct CLIOptions {
 pub type InfoType = HashMap<String, String>;
 pub type InfoGroupType = HashMap<String, InfoType>;
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() {
     let options: CLIOptions = argh::from_env();
-    let data = read_file(options.info);
+    let data = read_file(&options.info);
 
     // Lines starting with:
     // - `;` are comments
@@ -68,15 +72,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     // SfxName are pre-determined?
 
     let data = parse_data(&data);
-    if let Some(editor_out) = options.editor_out.clone() {
+    if let Some(editor_out) = &options.editor_out {
         write_editor_things_file(&data, editor_out);
     }
-    write_info_file(data, options.out);
-    Ok(())
+    write_info_file(&data, &options.out);
 }
 
 /// Emit the editor's trimmed thing-info table (doomednum + radius per kind); pick heights come from sprite-derived extents, and the full MapObjInfo stays in the gameplay-generated file.
-pub fn write_editor_things_file(data: &Data, path: PathBuf) {
+pub fn write_editor_things_file(data: &Data, path: &Path) {
     let mut out = String::from(
         "//! Editor thing info (doomednum + world radius per kind) — GENERATED WITH MULTIGEN, DO NOT EDIT BY HAND.\n\n\
          /// Radius is world units.\n\
@@ -89,51 +92,34 @@ pub fn write_editor_things_file(data: &Data, path: PathBuf) {
     );
     for key in &data.mobj_order {
         let info = &data.mobj_info[key];
-        let field = |k: &str, d: &str| info.get(k).cloned().unwrap_or_else(|| d.to_string());
-        let doomednum = field("doomednum", "-1");
+        let doomednum = field(info, "doomednum", "-1");
         // Only emit placeable things (a real DoomEd number).
         if doomednum == "-1" {
             continue;
         }
-        let radius = field("radius", "20.0");
-        out.push_str(&format!(
-            "    ThingInfo {{ doomednum: {doomednum}, radius: {radius} }},\n"
-        ));
+        let radius = field(info, "radius", "20.0");
+        writeln!(
+            out,
+            "    ThingInfo {{ doomednum: {doomednum}, radius: {radius} }},"
+        )
+        .expect("writing to a String cannot fail");
     }
     out.push_str("];\n");
-    OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path.clone())
-        .unwrap_or_else(|e| panic!("Couldn't open {path:?}, {e}"))
-        .write_all(out.as_bytes())
-        .unwrap();
+    fs::write(path, out).unwrap_or_else(|e| panic!("Couldn't write {path:?}, {e}"));
 }
 
-pub fn read_file(path: PathBuf) -> String {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .open(path.clone())
-        .unwrap_or_else(|e| panic!("Couldn't open {path:?}, {e}"));
-
-    let mut buf = String::new();
-    if file
-        .read_to_string(&mut buf)
-        .unwrap_or_else(|e| panic!("Couldn't read {path:?}, {e}"))
-        == 0
-    {
-        panic!("File had no data");
-    }
+pub fn read_file(path: &Path) -> String {
+    let buf = fs::read_to_string(path).unwrap_or_else(|e| panic!("Couldn't read {path:?}, {e}"));
+    assert!(!buf.is_empty(), "File had no data");
     buf
 }
 
-pub fn write_info_file(data: Data, path: PathBuf) {
+pub fn write_info_file(data: &Data, path: &Path) {
     let mut file = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
-        .open(path.clone())
+        .open(path)
         .unwrap_or_else(|e| panic!("Couldn't open {path:?}, {e}"));
 
     file.write_all(FILE_HEADER_STR.as_bytes()).unwrap();
@@ -218,8 +204,8 @@ pub fn write_info_file(data: Data, path: PathBuf) {
 
     // STATES
     file.write_all(STATE_ARRAY_STR.as_bytes()).unwrap();
-    for key in data.state_order.iter() {
-        let value = data.states.get(key).unwrap();
+    for key in &data.state_order {
+        let value = &data.states[key];
         let info = state_to_string(key, value);
         file.write_all(info.as_bytes()).unwrap();
     }
@@ -230,8 +216,8 @@ pub fn write_info_file(data: Data, path: PathBuf) {
     file.write_all(CLIPPY_ALLOW.as_bytes()).unwrap();
     file.write_all(MOBJ_INFO_TYPE_STR.as_bytes()).unwrap();
     file.write_all(MOBJ_INFO_ARRAY_STR.as_bytes()).unwrap();
-    for key in data.mobj_order.iter() {
-        let value = data.mobj_info.get(key).unwrap();
+    for key in &data.mobj_order {
+        let value = &data.mobj_info[key];
         let info = info_to_string(key, value);
         file.write_all(info.as_bytes()).unwrap();
     }
@@ -263,46 +249,43 @@ pub fn parse_data(input: &str) -> Data {
 
     for line in input.lines() {
         if line.starts_with("S_") {
-            let split: Vec<String> = line.split_whitespace().map(|s| s.to_string()).collect();
+            let split: Vec<String> = line.split_whitespace().map(|s| s.to_owned()).collect();
             if split.len() > 1 {
-                states.insert(split[0].to_string(), HashMap::new());
-                state_order.push(split[0].to_string());
+                states.insert(split[0].clone(), HashMap::new());
+                state_order.push(split[0].clone());
                 // Sprite enum
                 if !sprite_names.contains(&split[1]) {
-                    sprite_names.push(split[1].to_uppercase().to_string());
+                    sprite_names.push(split[1].to_uppercase().clone());
                 }
                 // State data
                 if let Some(map) = states.get_mut(&split[0]) {
-                    map.insert("sprite".to_string(), split[1].to_string());
+                    map.insert("sprite".to_owned(), split[1].clone());
 
                     let mut f = (split[2].to_uppercase().as_bytes()[0] - b'A') as u16;
                     if split[2].contains('*') {
                         f |= 0x8000;
                     }
-                    map.insert("frame".to_string(), format!("{f}"));
+                    map.insert("frame".to_owned(), format!("{f}"));
 
-                    map.insert(
-                        "tics".to_string(),
-                        split[3].trim_end_matches('*').to_string(),
-                    );
+                    map.insert("tics".to_owned(), split[3].trim_end_matches('*').to_owned());
 
                     let action_str = if split[4].to_lowercase().contains("null") {
-                        "ActionId::None".to_string()
+                        "ActionId::None".to_owned()
                     } else {
                         validate_field(&split[4])
                     };
                     if action_str != "ActionId::None" && !action_ids.contains(&action_str) {
                         action_ids.push(action_str.clone());
                     }
-                    map.insert("action".to_string(), action_str);
+                    map.insert("action".to_owned(), action_str);
 
-                    map.insert("next_state".to_string(), validate_field(&split[5]));
+                    map.insert("next_state".to_owned(), validate_field(&split[5]));
                 }
             }
             line_state = LineState::StateType;
         }
         if line.starts_with('$') {
-            let split: Vec<String> = line.split_whitespace().map(|s| s.to_string()).collect();
+            let split: Vec<String> = line.split_whitespace().map(|s| s.to_owned()).collect();
             if split[1].contains("DEFAULT") {
                 // ignore this one
                 continue;
@@ -322,14 +305,14 @@ pub fn parse_data(input: &str) -> Data {
                     if chunk[0].starts_with(';') {
                         break;
                     }
-                    map.insert(chunk[0].to_string(), validate_field(&chunk[1]));
+                    map.insert(chunk[0].clone(), validate_field(&chunk[1]));
                 }
                 let name = if split[1] == "+" {
                     let tmp = format!("MT_MISC{info_misc_count}");
                     info_misc_count += 1;
                     tmp
                 } else {
-                    split[1].to_string()
+                    split[1].clone()
                 };
                 mobj_info.insert(name.clone(), map);
                 mobj_order.push(name.clone());
@@ -344,7 +327,7 @@ pub fn parse_data(input: &str) -> Data {
                 line_state = LineState::None;
                 continue;
             }
-            let split: Vec<String> = line.split_whitespace().map(|s| s.to_string()).collect();
+            let split: Vec<String> = line.split_whitespace().map(|s| s.to_owned()).collect();
             for chunk in split.chunks(2) {
                 if chunk[0].starts_with(';') {
                     break;
@@ -370,12 +353,12 @@ pub fn validate_field(input: &str) -> String {
     if input.contains("*FRACUNIT") {
         // Strip FRACUNIT, store as "N.0" for f32 fields (radius, height)
         // Speed field handles FRACUNIT conversion separately in info_to_string
-        let mut tmp = input.trim_end_matches("*FRACUNIT").to_string();
+        let mut tmp = input.trim_end_matches("*FRACUNIT").to_owned();
         tmp.push_str(".0");
         tmp
     } else if input.starts_with("S_") {
         // Stat number
-        let mut tmp = "StateNum::".to_string();
+        let mut tmp = "StateNum::".to_owned();
         let tmp2 = input
             .to_uppercase()
             .trim_start_matches("S_")
@@ -384,7 +367,7 @@ pub fn validate_field(input: &str) -> String {
         tmp
     } else if input.starts_with("sfx_") {
         // Sound
-        let mut tmp = "SfxName::".to_string();
+        let mut tmp = "SfxName::".to_owned();
         tmp.push_str(capitalize(input.trim_start_matches("sfx_")).as_str());
         tmp
     } else if input.starts_with("MF_") {
@@ -408,7 +391,7 @@ pub fn validate_field(input: &str) -> String {
             format!("ActionId::A{variant}")
         }
     } else {
-        input.to_string()
+        input.to_owned()
     }
 }
 
@@ -416,7 +399,11 @@ fn capitalize(s: &str) -> String {
     let mut c = s.chars();
     match c.next() {
         None => String::new(),
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        Some(f) => {
+            let mut word: String = f.to_uppercase().collect();
+            word.push_str(c.as_str());
+            word
+        }
     }
 }
 

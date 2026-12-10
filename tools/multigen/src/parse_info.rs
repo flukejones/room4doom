@@ -1,9 +1,13 @@
 use crate::InfoType;
 
+/// Generated-code names for an absent state and an absent sound.
+const NO_STATE: &str = "StateNum::None";
+const NO_SFX: &str = "SfxName::None";
+
 #[rustfmt::skip]
 pub fn state_to_string(name: &str, info: &InfoType) -> String {
     format!(
-        r#"
+        r"
     StateData {{ // {name}
         sprite: SpriteNum::{sprite},
         frame: {frame},
@@ -12,7 +16,7 @@ pub fn state_to_string(name: &str, info: &InfoType) -> String {
         next_state: {next_state},
         misc1: {misc1},
         misc2: {misc2},
-    }},"#,
+    }},",
         sprite = info.get("sprite").expect("State requires sprite name"),
         frame = info.get("frame").expect("State requires frame"),
         tics = info.get("tics").expect("State requires tics"),
@@ -20,9 +24,22 @@ pub fn state_to_string(name: &str, info: &InfoType) -> String {
         next_state = info
             .get("next_state")
             .expect("State requires next_state name"),
-        misc1 = info.get("misc1").unwrap_or(&"0".to_string()),
-        misc2 = info.get("misc2").unwrap_or(&"0".to_string()),
+        misc1 = field(info, "misc1", "0"),
+        misc2 = field(info, "misc2", "0"),
     )
+}
+
+/// `key`'s value, or `default` when the entry is absent.
+pub(crate) fn field<'a>(info: &'a InfoType, key: &str, default: &'a str) -> &'a str {
+    info.get(key).map_or(default, String::as_str)
+}
+
+/// `key`'s symbolic value, with an absent entry or a `0` reading as `none`.
+fn symbol<'a>(info: &'a InfoType, key: &str, none: &'a str) -> &'a str {
+    match field(info, key, none) {
+        "0" => none,
+        name => name,
+    }
 }
 
 /// Convert a speed value to raw OG Doom i32.
@@ -39,13 +56,13 @@ fn speed_to_raw(s: &str) -> String {
             .expect("speed FRACUNIT multiplier must be integer");
         (v * 65536).to_string()
     } else {
-        s.to_string()
+        s.to_owned()
     }
 }
 
 pub fn info_to_string(name: &str, info: &InfoType) -> String {
     format!(
-        r#"
+        r"
     // {name}
     MapObjInfo {{
         doomednum: {doomednum},
@@ -71,115 +88,73 @@ pub fn info_to_string(name: &str, info: &InfoType) -> String {
         activesound: {activesound},
         flags: {flags},
         raisestate: {raisestate},
-    }},"#,
-        doomednum = info.get("doomednum").unwrap_or(&"-1".to_string()),
-        spawnstate = info
-            .get("spawnstate")
-            .map(|n| if n == "0" { "StateNum::None" } else { n })
-            .unwrap_or("StateNum::None"),
+    }},",
+        doomednum = field(info, "doomednum", "-1"),
+        spawnstate = symbol(info, "spawnstate", NO_STATE),
         // OG default spawnhealth is 1000 (items, decorations, etc.)
-        spawnhealth = info.get("spawnhealth").unwrap_or(&"1000".to_string()),
-        seestate = info
-            .get("seestate")
-            .map(|n| if n == "0" { "StateNum::None" } else { n })
-            .unwrap_or("StateNum::None"),
-        seesound = info
-            .get("seesound")
-            .map(|n| if n == "0" { "SfxName::None" } else { n })
-            .unwrap_or("SfxName::None"),
-        reactiontime = info.get("reactiontime").unwrap_or(&"8".to_string()),
-        attacksound = info
-            .get("attacksound")
-            .map(|n| if n == "0" { "SfxName::None" } else { n })
-            .unwrap_or("SfxName::None"),
-        painstate = info
-            .get("painstate")
-            .map(|n| if n == "0" { "StateNum::None" } else { n })
-            .unwrap_or("StateNum::None"),
-        painchance = info.get("painchance").unwrap_or(&"0".to_string()),
-        painsound = info
-            .get("painsound")
-            .map(|n| if n == "0" { "SfxName::None" } else { n })
-            .unwrap_or("SfxName::None"),
-        meleestate = info
-            .get("meleestate")
-            .map(|n| if n == "0" { "StateNum::None" } else { n })
-            .unwrap_or("StateNum::None"),
-        missilestate = info
-            .get("missilestate")
-            .map(|n| if n == "0" { "StateNum::None" } else { n })
-            .unwrap_or("StateNum::None"),
-        deathstate = info
-            .get("deathstate")
-            .map(|n| if n == "0" { "StateNum::None" } else { n })
-            .unwrap_or("StateNum::None"),
-        xdeathstate = info
-            .get("xdeathstate")
-            .map(|n| if n == "0" { "StateNum::None" } else { n })
-            .unwrap_or("StateNum::None"),
-        deathsound = info
-            .get("deathsound")
-            .map(|n| if n == "0" { "SfxName::None" } else { n })
-            .unwrap_or("SfxName::None"),
+        spawnhealth = field(info, "spawnhealth", "1000"),
+        seestate = symbol(info, "seestate", NO_STATE),
+        seesound = symbol(info, "seesound", NO_SFX),
+        reactiontime = field(info, "reactiontime", "8"),
+        attacksound = symbol(info, "attacksound", NO_SFX),
+        painstate = symbol(info, "painstate", NO_STATE),
+        painchance = field(info, "painchance", "0"),
+        painsound = symbol(info, "painsound", NO_SFX),
+        meleestate = symbol(info, "meleestate", NO_STATE),
+        missilestate = symbol(info, "missilestate", NO_STATE),
+        deathstate = symbol(info, "deathstate", NO_STATE),
+        xdeathstate = symbol(info, "xdeathstate", NO_STATE),
+        deathsound = symbol(info, "deathsound", NO_SFX),
         speed = info
             .get("speed")
-            .map(|n| speed_to_raw(n))
-            .unwrap_or_else(|| "0".to_string()),
-        radius = info.get("radius").unwrap_or(&"20.0".to_string()),
-        height = info.get("height").unwrap_or(&"16.0".to_string()),
-        mass = info.get("mass").unwrap_or(&"100".to_string()),
-        damage = info.get("damage").unwrap_or(&"0".to_string()),
-        activesound = info
-            .get("activesound")
-            .map(|n| if n == "0" { "SfxName::None" } else { n })
-            .unwrap_or("SfxName::None"),
-        flags = info
-            .get("flags")
-            .unwrap_or(&"MapObjFlag::empty()".to_string()),
-        raisestate = info
-            .get("raisestate")
-            .map(|n| if n == "0" { "StateNum::None" } else { n })
-            .unwrap_or("StateNum::None"),
+            .map_or_else(|| "0".to_owned(), |n| speed_to_raw(n)),
+        radius = field(info, "radius", "20.0"),
+        height = field(info, "height", "16.0"),
+        mass = field(info, "mass", "100"),
+        damage = field(info, "damage", "0"),
+        activesound = symbol(info, "activesound", NO_SFX),
+        flags = field(info, "flags", "MapObjFlag::empty()"),
+        raisestate = symbol(info, "raisestate", NO_STATE),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{parse_data, read_file};
-    use std::path::PathBuf;
+    use std::path::Path;
 
     #[test]
     fn test_info() {
-        let data = read_file(PathBuf::from("multigen.txt"));
+        let data = read_file(Path::new("multigen.txt"));
         let data = parse_data(&data);
 
-        let plasma = data.mobj_info.get("MT_PLASMA").unwrap();
+        let plasma = &data.mobj_info["MT_PLASMA"];
         assert_eq!(plasma.get("spawnstate").unwrap(), "StateNum::PLASBALL");
         assert_eq!(plasma.get("deathstate").unwrap(), "StateNum::PLASEXP");
 
-        let mobj = data.mobj_info.get("MT_MISC0").unwrap();
+        let mobj = &data.mobj_info["MT_MISC0"];
         assert_eq!(mobj.get("doomednum").unwrap(), "2018");
         assert_eq!(mobj.get("spawnstate").unwrap(), "StateNum::ARM1");
 
-        let mobj = data.mobj_info.get("MT_MISC12").unwrap();
+        let mobj = &data.mobj_info["MT_MISC12"];
         assert_eq!(mobj.get("doomednum").unwrap(), "2013");
         assert_eq!(mobj.get("spawnstate").unwrap(), "StateNum::SOUL");
 
-        let mobj = data.mobj_info.get("MT_INV").unwrap();
+        let mobj = &data.mobj_info["MT_INV"];
         assert_eq!(mobj.get("doomednum").unwrap(), "2022");
         assert_eq!(mobj.get("spawnstate").unwrap(), "StateNum::PINV");
 
-        let mobj = data.mobj_info.get("MT_MISC17").unwrap();
+        let mobj = &data.mobj_info["MT_MISC17"];
         assert_eq!(mobj.get("doomednum").unwrap(), "2048");
         assert_eq!(mobj.get("spawnstate").unwrap(), "StateNum::AMMO");
 
-        let mobj = data.mobj_info.get("MT_MISC26").unwrap();
+        let mobj = &data.mobj_info["MT_MISC26"];
         assert_eq!(mobj.get("spawnstate").unwrap(), "StateNum::CSAW");
 
-        let mobj = data.mobj_info.get("MT_MISC54").unwrap();
+        let mobj = &data.mobj_info["MT_MISC54"];
         assert_eq!(mobj.get("spawnstate").unwrap(), "StateNum::MEAT4");
 
-        let mobj = data.mobj_info.get("MT_BABY").unwrap();
+        let mobj = &data.mobj_info["MT_BABY"];
         assert_eq!(mobj.get("spawnstate").unwrap(), "StateNum::BSPI_STND");
         assert_eq!(mobj.get("seestate").unwrap(), "StateNum::BSPI_SIGHT");
         assert_eq!(mobj.get("painstate").unwrap(), "StateNum::BSPI_PAIN");
@@ -192,42 +167,42 @@ mod tests {
 
     #[test]
     fn test_states() {
-        let data = read_file(PathBuf::from("multigen.txt"));
+        let data = read_file(Path::new("multigen.txt"));
         let data = parse_data(&data);
 
-        let state = data.states.get("S_BOSS_PAIN").unwrap();
+        let state = &data.states["S_BOSS_PAIN"];
         assert_eq!(state.get("frame").unwrap(), "7");
         assert_eq!(state.get("sprite").unwrap(), "BOSS");
         assert_eq!(state.get("next_state").unwrap(), "StateNum::BOSS_PAIN2");
 
-        let state = data.states.get("S_BOSS_STND").unwrap();
+        let state = &data.states["S_BOSS_STND"];
         assert_eq!(state.get("sprite").unwrap(), "BOSS");
         assert_eq!(state.get("frame").unwrap(), "0");
         assert_eq!(state.get("next_state").unwrap(), "StateNum::BOSS_STND2");
 
-        let state = data.states.get("S_BOS2_STND").unwrap();
+        let state = &data.states["S_BOS2_STND"];
         assert_eq!(state.get("sprite").unwrap(), "BOS2");
         assert_eq!(state.get("frame").unwrap(), "0");
         assert_eq!(state.get("next_state").unwrap(), "StateNum::BOS2_STND2");
 
-        let state = data.states.get("S_BOS2_STND2").unwrap();
+        let state = &data.states["S_BOS2_STND2"];
         assert_eq!(state.get("sprite").unwrap(), "BOS2");
         assert_eq!(state.get("frame").unwrap(), "1");
         assert_eq!(state.get("next_state").unwrap(), "StateNum::BOS2_STND");
 
-        let state = data.states.get("S_TROO_RUN4").unwrap();
+        let state = &data.states["S_TROO_RUN4"];
         assert_eq!(state.get("sprite").unwrap(), "TROO");
         assert_eq!(state.get("frame").unwrap(), "1");
         assert_eq!(state.get("tics").unwrap(), "3");
         assert_eq!(state.get("action").unwrap(), "ActionId::AChase");
         assert_eq!(state.get("next_state").unwrap(), "StateNum::TROO_RUN5");
 
-        let state = data.states.get("S_BRBALL1").unwrap();
+        let state = &data.states["S_BRBALL1"];
         assert_eq!(state.get("sprite").unwrap(), "BAL7");
         assert_eq!(state.get("frame").unwrap(), "32768");
         assert_eq!(state.get("next_state").unwrap(), "StateNum::BRBALL2");
 
-        let state = data.states.get("S_BRBALL2").unwrap();
+        let state = &data.states["S_BRBALL2"];
         assert_eq!(state.get("sprite").unwrap(), "BAL7");
         assert_eq!(state.get("frame").unwrap(), "32769");
     }

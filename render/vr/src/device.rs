@@ -9,7 +9,7 @@ use std::ffi::c_void;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTLCommandQueue, MTLDevice, MTLPixelFormat, MTLTexture, MTLTextureType};
+use objc2_metal::{MTLCommandQueue, MTLDevice as _, MTLPixelFormat, MTLTexture, MTLTextureType};
 use wgpu::wgt::STORAGE_BINDING_SIZE_ALIGNMENT;
 use wgpu_hal::api::Metal;
 use wgpu_hal::metal::{Device as MetalDevice, Queue as MetalQueue};
@@ -48,12 +48,11 @@ pub(crate) fn build_wgpu(
     // SAFETY: as above; the timestamp period is Metal's nanosecond base.
     let hal_queue = unsafe { MetalQueue::queue_from_raw(queue.clone(), 1.0) };
 
-    // SAFETY: the hal device and queue were built from the same MTLDevice
-    // this adapter represents.
     let open = wgpu_hal::OpenDevice::<Metal> {
         device: hal_device,
         queue: hal_queue,
     };
+    // SAFETY: the hal device and queue were built from the MTLDevice this adapter represents.
     let (device, queue) = unsafe {
         adapter.create_device_from_hal(
             open,
@@ -188,7 +187,7 @@ pub(crate) fn define_image(device: &wgpu::Device, queue: &wgpu::Queue, view: &wg
 
 #[cfg(test)]
 mod tests {
-    use std::slice;
+    use std::{ptr, slice};
 
     use objc2_metal::{
         MTLBuffer, MTLCreateSystemDefaultDevice, MTLResourceOptions, MTLStorageMode,
@@ -236,7 +235,7 @@ mod tests {
                 .expect("Metal maps shared sRGB image");
             let view = wrap_texture(
                 &device,
-                (&*texture as *const ProtocolObject<dyn MTLTexture>)
+                ptr::from_ref::<ProtocolObject<dyn MTLTexture>>(&texture)
                     .cast_mut()
                     .cast(),
                 1,

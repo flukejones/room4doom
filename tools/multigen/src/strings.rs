@@ -1,17 +1,17 @@
-pub const FILE_HEADER_STR: &str = r#"//! THIS FILE IS GENERATED WITH MULTIGEN
+pub const FILE_HEADER_STR: &str = r"//! THIS FILE IS GENERATED WITH MULTIGEN
 //! @generated
 //! Contains all Map Object info, States and State numbers, and Sprite names/indexing.
 #![allow(clippy::upper_case_acronyms, clippy::derivable_impls)]
-"#;
+";
 
-pub const MOBJ_INFO_HEADER_STR: &str = r#"
+pub const MOBJ_INFO_HEADER_STR: &str = r"
 use crate::thing::MapObjFlag;
 use sound_common::SfxName;
-"#;
+";
 
 pub const CLIPPY_ALLOW: &str = "";
 
-pub const MOBJ_INFO_TYPE_STR: &str = r#"
+pub const MOBJ_INFO_TYPE_STR: &str = r"
 #[derive(Debug, Copy, Clone)]
 pub struct MapObjInfo {
     pub doomednum: i32,
@@ -40,42 +40,42 @@ pub struct MapObjInfo {
     pub flags: MapObjFlag,
     pub raisestate: StateNum,
 }
-"#;
+";
 
-pub const MOBJ_INFO_ARRAY_STR: &str = r#"
+pub const MOBJ_INFO_ARRAY_STR: &str = r"
 const NUM_CATEGORIES: usize = MapObjKind::Count as usize;
-pub const MOBJINFO: [MapObjInfo; NUM_CATEGORIES] = ["#;
+pub const MOBJINFO: [MapObjInfo; NUM_CATEGORIES] = [";
 
-pub const SPRITE_NAME_ARRAY_STR: &str = r#"
+pub const SPRITE_NAME_ARRAY_STR: &str = r"
 const NUM_SPRNAMES: usize = SpriteNum::Count as usize;
 pub const SPRNAMES: [&str; NUM_SPRNAMES] = [
-"#;
+";
 
-pub const ARRAY_END_STR: &str = r#"
+pub const ARRAY_END_STR: &str = r"
 ];
-"#;
+";
 
-pub const SPRITE_ENUM_HEADER: &str = r#"
+pub const SPRITE_ENUM_HEADER: &str = r"
 #[repr(u16)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[allow(non_camel_case_types, dead_code)]
 pub enum SpriteNum {
-"#;
+";
 
-pub const SPRITE_ENUM_END: &str = r#"Count,
+pub const SPRITE_ENUM_END: &str = r"Count,
 }
 impl Default for SpriteNum {
     fn default() -> Self {
         SpriteNum::TROO
     }
-}"#;
+}";
 
-pub const STATE_ENUM_HEADER: &str = r#"
+pub const STATE_ENUM_HEADER: &str = r"
 #[repr(u16)]
 #[derive(Debug, Copy, Clone, PartialEq)]
 #[allow(non_camel_case_types, dead_code)]
 pub enum StateNum {
-"#;
+";
 
 pub const STATE_ENUM_END: &str = r#"Count,
 }
@@ -88,7 +88,7 @@ impl From<u16> for StateNum {
     }
 }"#;
 
-pub const STATE_ARRAY_STR: &str = r#"
+pub const STATE_ARRAY_STR: &str = r"
 /// State data without function pointers — safe for static arrays.
 #[derive(Debug)]
 pub struct StateData {
@@ -108,14 +108,14 @@ pub struct StateData {
 
 const NUM_STATES: usize = StateNum::Count as usize;
 pub static STATES: [StateData; NUM_STATES] = [
-    // StateData { sprite, frame, tics, action, next_state, misc1, misc2 }"#;
+    // StateData { sprite, frame, tics, action, next_state, misc1, misc2 }";
 
-pub const MKIND_ENUM_HEADER: &str = r#"
+pub const MKIND_ENUM_HEADER: &str = r"
 #[repr(u16)]
 #[derive(Debug, Copy, Clone, PartialEq, PartialOrd)]
 #[allow(non_camel_case_types, dead_code)]
 pub enum MapObjKind {
-"#;
+";
 
 pub const MKIND_ENUM_END: &str = r#"Count,
 }

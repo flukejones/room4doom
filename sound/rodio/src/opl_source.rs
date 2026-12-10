@@ -34,9 +34,7 @@ impl OplSource {
     }
 
     fn refill(&mut self) {
-        for s in self.mono.iter_mut() {
-            *s = 0;
-        }
+        self.mono.fill(0);
         match self.state.lock() {
             Ok(mut state) => state.generate_samples(&mut self.mono),
             Err(e) => warn!("OPL state mutex poisoned, emitting silence: {e}"),

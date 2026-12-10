@@ -80,11 +80,9 @@ impl SfxMixer {
     /// `self.buffer`. Each frame is clamped to [-1.0, 1.0] after master
     /// volume — matching the previous per-frame clamp behaviour exactly.
     fn mix_block(&mut self) {
-        for s in self.buffer.iter_mut() {
-            *s = 0.0;
-        }
+        self.buffer.fill(0.0);
 
-        for ch in self.channels.iter_mut() {
+        for ch in &mut self.channels {
             if !ch.active {
                 continue;
             }
@@ -92,7 +90,7 @@ impl SfxMixer {
             // Pan/distance_vol are constant across the block because the
             // sfx mutex is held for the duration of mix_block; the sound
             // thread cannot mutate channels mid-block.
-            let right_gain = (ch.pan + 1.0) * 0.5;
+            let right_gain = f32::midpoint(ch.pan, 1.0);
             let left_gain = 1.0 - right_gain;
             let dvol = ch.distance_vol;
 
@@ -110,7 +108,7 @@ impl SfxMixer {
 
         // Apply master volume + per-frame clamp.
         let master = self.master_volume;
-        for s in self.buffer.iter_mut() {
+        for s in &mut self.buffer {
             *s = (*s * master).clamp(-1.0, 1.0);
         }
     }

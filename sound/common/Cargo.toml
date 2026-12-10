@@ -9,3 +9,6 @@ build = "../../build.rs"
 [dependencies]
 glam.workspace = true
 log.workspace = true
+
+[lints]
+workspace = true

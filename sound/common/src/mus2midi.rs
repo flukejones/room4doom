@@ -59,6 +59,8 @@ pub enum MusError {
     InvalidController(u8),
     /// Top three bits of an event byte mapped to an undefined event type.
     InvalidEventType(u8),
+    /// The converted MIDI track exceeded the 32-bit chunk length.
+    TrackTooLong(usize),
 }
 
 impl std::fmt::Display for MusError {
@@ -66,9 +68,10 @@ impl std::fmt::Display for MusError {
         match self {
             Self::Truncated => write!(f, "MUS data truncated"),
             Self::BadHeader => write!(f, "MUS header signature mismatch"),
-            Self::InvalidSystemEvent(b) => write!(f, "invalid MUS system event: {}", b),
-            Self::InvalidController(b) => write!(f, "invalid MUS controller event: {}", b),
-            Self::InvalidEventType(b) => write!(f, "invalid MUS event type: 0x{:02x}", b),
+            Self::InvalidSystemEvent(b) => write!(f, "invalid MUS system event: {b}"),
+            Self::InvalidController(b) => write!(f, "invalid MUS controller event: {b}"),
+            Self::InvalidEventType(b) => write!(f, "invalid MUS event type: 0x{b:02x}"),
+            Self::TrackTooLong(len) => write!(f, "MIDI track of {len} bytes exceeds 32 bits"),
         }
     }
 }
@@ -198,7 +201,7 @@ impl MusEvent {
     fn read_release_note(
         buf: &[u8],
         marker: &mut usize,
-        channels: &mut [u8; 16],
+        channels: &[u8; 16],
     ) -> Result<Self, MusError> {
         let byte = EventByte::read(buf, marker)?;
         *marker += 1;
@@ -324,7 +327,7 @@ impl MusEvent {
 
     fn convert_channel(&mut self) {
         if self.channel == 15 {
-            self.channel = 9
+            self.channel = 9;
         }
     }
 
@@ -356,12 +359,11 @@ impl MusEvent {
                 let controller = self.data1;
                 if controller == 0 {
                     out.push(MIDI_PRGMCHANGE | self.channel);
-                    out.push(self.data2);
                 } else {
                     out.push(MIDI_CTRLCHANGE | self.channel);
                     out.push(TRANSLATE[self.data1 as usize]);
-                    out.push(self.data2);
                 }
+                out.push(self.data2);
             }
             MusEventType::ScoreEnd => {
                 out.push(0xFF);
@@ -454,7 +456,7 @@ fn read_mus_to_midi_inner(buf: &[u8]) -> Result<Vec<u8>, MusError> {
     }
 
     let mut delay: u32 = 0;
-    for event in track.iter() {
+    for event in &track {
         if delay == 0 {
             out.push(0);
         } else {
@@ -467,7 +469,7 @@ fn read_mus_to_midi_inner(buf: &[u8]) -> Result<Vec<u8>, MusError> {
             if delay >= 0x80 {
                 out.push(((delay & 0x3F80) >> 7) as u8 | 0x80);
             }
-            out.push(delay as u8 & 0x7F);
+            out.push((delay & 0x7F) as u8);
         }
 
         let mut event = (*event).clone();
@@ -476,20 +478,18 @@ fn read_mus_to_midi_inner(buf: &[u8]) -> Result<Vec<u8>, MusError> {
         delay = event.delay;
     }
 
-    // write the length
-    let len = (out.len() as u32 - 22).to_be_bytes();
-    out[18] = len[0];
-    out[19] = len[1];
-    out[20] = len[2];
-    out[21] = len[3];
+    let track_len = out.len() - 22;
+    let len = u32::try_from(track_len)
+        .map_err(|_| MusError::TrackTooLong(track_len))?
+        .to_be_bytes();
+    out[18..22].copy_from_slice(&len);
 
     Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
-    use std::io::Read;
+    use std::fs;
     use std::path::PathBuf;
 
     use super::*;
@@ -502,9 +502,7 @@ mod tests {
 
     #[test]
     fn spot_check() {
-        let mut file = File::open(test_data_path("e1m2.mus")).unwrap();
-        let mut tmp = Vec::new();
-        file.read_to_end(&mut tmp).unwrap();
+        let tmp = fs::read(test_data_path("e1m2.mus")).unwrap();
         let header = MusHeader::read(&tmp).unwrap();
         let mus2mid = read_track(&tmp, &header).unwrap();
 
@@ -595,9 +593,7 @@ mod tests {
 
     #[test]
     fn e1m2_compare() {
-        let mut file = File::open(test_data_path("e1m2.mus")).unwrap();
-        let mut tmp = Vec::new();
-        file.read_to_end(&mut tmp).unwrap();
+        let tmp = fs::read(test_data_path("e1m2.mus")).unwrap();
         let mus2mid = read_mus_to_midi(&tmp).unwrap();
 
         // Verify the conversion produces valid MIDI (starts with MThd header)

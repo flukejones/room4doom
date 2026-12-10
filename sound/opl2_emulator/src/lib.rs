@@ -62,13 +62,16 @@ static KSL_TABLE: OnceLock<[u8; 128]> = OnceLock::new();
 static TREMOLO_DATA: OnceLock<[u8; TREMOLO_TABLE_LEN]> = OnceLock::new();
 
 /// Initialize all global lookup tables. Call once before using `Chip`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "each table formula yields values inside its element type"
+)]
 pub fn init_tables() {
     MUL_TABLE.get_or_init(|| {
         let mut t = [0u16; 384];
-        #[allow(clippy::needless_range_loop)] // i used in arithmetic (i as i32 * 8) and as index
-        for i in 0..384 {
-            let s = i as i32 * 8;
-            t[i] = (0.5 + 2.0_f64.powf(-1.0 + (255 - s) as f64 / 256.0) * (1u32 << MUL_SH) as f64)
+        for (slot, s) in t.iter_mut().zip((0_i32..).step_by(8)) {
+            *slot = (0.5
+                + 2.0_f64.powf(-1.0 + f64::from(255 - s) / 256.0) * f64::from(1u32 << MUL_SH))
                 as u16;
         }
         t
@@ -76,14 +79,13 @@ pub fn init_tables() {
 
     WAVE_TABLE.get_or_init(|| {
         let mut t = [0i16; 4096];
-        for i in 0..512 {
-            let v = (((i as f64 + 0.5) * (PI / 512.0)).sin() * 4084.0) as i16;
+        for (i, phase) in (0..512).zip(0_u16..) {
+            let v = (((f64::from(phase) + 0.5) * (PI / 512.0)).sin() * 4084.0) as i16;
             t[0x200 + i] = v;
             t[i] = -v;
         }
-        for i in 0..256 {
-            let v =
-                (0.5 + 2.0_f64.powf(-1.0 + (255 - i as i32 * 8) as f64 / 256.0) * 4085.0) as i16;
+        for (i, s) in (0..256).zip((0_i32..).step_by(8)) {
+            let v = (0.5 + 2.0_f64.powf(-1.0 + f64::from(255 - s) / 256.0) * 4085.0) as i16;
             t[0x700 + i] = v;
             if i <= 0x6FF {
                 t[0x6FF - i] = -v;
@@ -106,11 +108,14 @@ pub fn init_tables() {
 
     KSL_TABLE.get_or_init(|| {
         let mut t = [0u8; 128];
-        for oct in 0..8 {
-            let base: usize = oct * 8;
-            for i in 0..16 {
-                let v = base.saturating_sub(KSL_CREATE[i] as usize);
-                t[oct * 16 + i] = (v * 4) as u8;
+        for (row, oct) in t
+            .as_chunks_mut::<{ KSL_CREATE.len() }>()
+            .0
+            .iter_mut()
+            .zip(0_u8..)
+        {
+            for (slot, &create) in row.iter_mut().zip(&KSL_CREATE) {
+                *slot = (oct * 8).saturating_sub(create) * 4;
             }
         }
         t
@@ -118,9 +123,9 @@ pub fn init_tables() {
 
     TREMOLO_DATA.get_or_init(|| {
         let mut t = [0u8; TREMOLO_TABLE_LEN];
-        for i in 0..26 {
-            t[i] = i as u8;
-            t[51 - i] = i as u8;
+        for (i, level) in (0..26).zip(0_u8..) {
+            t[i] = level;
+            t[51 - i] = level;
         }
         t
     });
@@ -834,39 +839,41 @@ impl Chip {
 
     /// Configure chip for the given output sample rate. Computes frequency
     /// multipliers, LFO increments, and calibrates attack/linear rate tables.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "rates truncate toward zero exactly as the reference chip's integer casts"
+    )]
     pub fn setup(&mut self, rate: u32) {
-        let scale = OPLRATE / rate as f64;
+        let scale = OPLRATE / f64::from(rate);
 
-        self.noise_add = (0.5 + scale * (1u32 << LFO_SH) as f64) as u32;
+        self.noise_add = (0.5 + scale * f64::from(1u32 << LFO_SH)) as u32;
         self.noise_counter = 0;
         self.noise_value = 1;
 
-        self.lfo_add = (0.5 + scale * (1u32 << LFO_SH) as f64) as u32;
+        self.lfo_add = (0.5 + scale * f64::from(1u32 << LFO_SH)) as u32;
         self.lfo_counter = 0;
         self.vibrato_index = 0;
         self.tremolo_index = 0;
 
-        let freq_scale = (0.5 + scale * (1u64 << (WAVE_SH - 1 - 10)) as f64) as u32;
-        #[allow(clippy::needless_range_loop)]
-        // dual-array mutation: self.freq_mul[i] and FREQ_CREATE[i]
-        for i in 0..16 {
-            self.freq_mul[i] = freq_scale * FREQ_CREATE[i] as u32;
+        let freq_scale = (0.5 + scale * f64::from(1u32 << (WAVE_SH - 1 - 10))) as u32;
+        for (mul, &create) in self.freq_mul.iter_mut().zip(&FREQ_CREATE) {
+            *mul = freq_scale * u32::from(create);
         }
 
-        for i in 0..76 {
-            let (idx, sh) = envelope_select(i as u8);
-            self.linear_rates[i] = (scale
-                * ((ENV_INCREASE[idx] as u32) << (RATE_SH + ENV_EXTRA - sh - 3)) as f64)
+        for (rate, val) in self.linear_rates.iter_mut().zip(0_u8..) {
+            let (idx, sh) = envelope_select(val);
+            *rate = (scale
+                * f64::from(u32::from(ENV_INCREASE[idx]) << (RATE_SH + ENV_EXTRA - sh - 3)))
                 as u32;
         }
 
-        for i in 0..62 {
-            let (idx, sh) = envelope_select(i as u8);
-            let original = ((ATTACK_SAMPLES[idx] as u32) << sh) as f64 / scale;
+        for (rate, val) in self.attack_rates[..62].iter_mut().zip(0_u8..) {
+            let (idx, sh) = envelope_select(val);
+            let original = f64::from(u32::from(ATTACK_SAMPLES[idx]) << sh) / scale;
             let original = original as i32;
 
             let mut guess =
-                (scale * ((ENV_INCREASE[idx] as u32) << (RATE_SH - sh - 3)) as f64) as u32;
+                (scale * f64::from(u32::from(ENV_INCREASE[idx]) << (RATE_SH - sh - 3))) as u32;
             let mut best = guess;
             let mut best_diff: i32 = 1 << 30;
 
@@ -894,19 +901,17 @@ impl Chip {
                 }
                 if diff < 0 {
                     let mul = ((original - diff) << 12) / original;
-                    guess = ((guess as i64 * mul as i64) >> 12) as u32;
+                    guess = ((i64::from(guess) * i64::from(mul)) >> 12) as u32;
                     guess += 1;
                 } else if diff > 0 {
                     let mul = ((original - diff) << 12) / original;
-                    guess = ((guess as i64 * mul as i64) >> 12) as u32;
+                    guess = ((i64::from(guess) * i64::from(mul)) >> 12) as u32;
                     guess = guess.wrapping_sub(1);
                 }
             }
-            self.attack_rates[i] = best;
+            *rate = best;
         }
-        for i in 62..76 {
-            self.attack_rates[i] = 8 << RATE_SH;
-        }
+        self.attack_rates[62..].fill(8 << RATE_SH);
 
         self.vibrato_strength = 1;
         self.tremolo_strength = 2;
@@ -923,7 +928,6 @@ impl Chip {
                     self.reg08 = val;
                 }
             }
-            0x1 => {}
             0x2 | 0x3 => {
                 let index = (((reg >> 3) & 0x20) | (reg & 0x1F)) as usize;
                 if let Some((ch, op)) = Self::op_index(index) {
@@ -989,7 +993,6 @@ impl Chip {
                     self.chan[ch].write_c0(val, opl3, bd);
                 }
             }
-            0xD => {}
             0xE | 0xF => {
                 let index = (((reg >> 3) & 0x20) | (reg & 0x1F)) as usize;
                 if let Some((ch, op)) = Self::op_index(index) {
@@ -1009,14 +1012,13 @@ impl Chip {
         let mut remaining = total;
 
         while remaining > 0 {
-            let samples = self.forward_lfo(remaining as u32) as usize;
+            let samples = self.forward_lfo(u32::try_from(remaining).unwrap_or(u32::MAX)) as usize;
             let lfo = ChipLfo {
                 tremolo_value: self.tremolo_value,
                 vibrato_sign: self.vibrato_sign,
                 vibrato_shift: self.vibrato_shift,
             };
-            for ch_idx in 0..9 {
-                let chan = &mut self.chan[ch_idx];
+            for chan in &mut self.chan[..9] {
                 chan.generate(&lfo, samples, &mut output[out_off..]);
             }
             remaining -= samples;
@@ -1064,7 +1066,7 @@ impl Chip {
             return;
         }
         self.reg_bd = val;
-        self.vibrato_strength = if (val & 0x40) != 0 { 0 } else { 1 };
+        self.vibrato_strength = u8::from((val & 0x40) == 0);
         self.tremolo_strength = if (val & 0x80) != 0 { 0 } else { 2 };
 
         if (change & 0x20) != 0 {

@@ -56,7 +56,7 @@ impl GusPlayerState {
     }
 
     pub fn start_playback(&mut self, looping: bool) {
-        if let Some(ref midi) = self.midi {
+        if let Some(midi) = &self.midi {
             self.sequencer.play(midi, looping);
         }
     }
@@ -65,13 +65,14 @@ impl GusPlayerState {
         self.sequencer.stop();
     }
 
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "music volume spans 0..=128, exact in f32"
+    )]
     pub fn generate_samples(&mut self, left: &mut [f32], right: &mut [f32]) {
         self.sequencer.render(left, right);
         let vol = self.volume as f32 / 128.0;
-        for s in left.iter_mut() {
-            *s *= vol;
-        }
-        for s in right.iter_mut() {
+        for s in left.iter_mut().chain(right.iter_mut()) {
             *s *= vol;
         }
     }
@@ -105,12 +106,8 @@ impl GusSource {
     }
 
     fn refill(&mut self) {
-        for s in self.left.iter_mut() {
-            *s = 0.0;
-        }
-        for s in self.right.iter_mut() {
-            *s = 0.0;
-        }
+        self.left.fill(0.0);
+        self.right.fill(0.0);
         match self.state.lock() {
             Ok(mut state) => state.generate_samples(&mut self.left, &mut self.right),
             Err(e) => warn!("GUS state mutex poisoned, emitting silence: {e}"),
