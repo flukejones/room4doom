@@ -1,12 +1,11 @@
-//! Iced window, sidebar, help panel and map frame presentation.
+//! Iced window, sidebar, help panel and map canvas.
 
-use crate::viewer::{Control, HoverKey, Layer, MapViewerApp, MouseButton, Render3DMode};
+use crate::viewer::{Control, HoverKey, Layer, MapViewerApp, MouseButton};
 use glam::Vec2;
 use iced::alignment::Vertical;
-use iced::keyboard::{self, Key, Modifiers};
-use iced::mouse::{self, ScrollDelta};
+use iced::keyboard::{self, Modifiers};
+use iced::mouse::{self, Interaction, ScrollDelta};
 use iced::theme::Base as _;
-use iced::time::Instant;
 use iced::widget::text::LineHeight;
 use iced::widget::{
     Canvas, Column, Container, Row, Scrollable, Stack, Widget as _, container, mouse_area, opaque,
@@ -19,22 +18,21 @@ use iced::{
 use log::error;
 use std::cell::Cell;
 use std::iter;
-use std::sync::Arc;
 use ui_common::Element;
 use ui_common::appearance::CanvasColors;
 use ui_common::form::section;
-use ui_common::frame_view::{Frame, FrameId, frame_view};
 use ui_common::icons::{Icon, icon};
 use ui_common::metrics::{CHECKBOX_SPACING, DIALOG_TITLE_SIZE, GAP, LINE_HEIGHT};
+#[cfg(target_os = "macos")]
+use ui_common::pinch::Pinch;
 use ui_common::widgets::{button, checkbox, label, pick_list, scrollbar, tool_button};
 use ui_common::window::settings as window_settings;
 
-const HELP: &str = "Drag: pan/look · Scroll: zoom\nWASD: move · QE: up/down · Shift: fast\nCmd/Ctrl+drag: line probe\nCmd/Ctrl+Shift+drag: rectangle query\nCmd/Ctrl+click: sector query\nQueries print and copy to clipboard.";
+const HELP: &str = "Middle/Alt+drag or two-finger scroll: pan\nWheel, Ctrl+scroll or pinch: zoom\nDrag: rectangle query · Click: pin subsector\nCmd/Ctrl+drag: line probe\nCmd/Ctrl+click: sector query\nQueries print and copy to clipboard.";
 const WINDOW_SIZE: Size = Size::new(1280., 800.);
 const SIDEBAR_WIDTH: f32 = 240.;
 const FOOTER_HEIGHT: f32 = 84.;
 const HELP_PANEL_WIDTH: f32 = 320.;
-const PIXELS_PER_LINE: f32 = 40.;
 // Window positions reach the canvas past the sidebar laid out before it.
 const CANVAS_ORIGIN: Vector = Vector::new(SIDEBAR_WIDTH, 0.);
 
@@ -53,23 +51,22 @@ enum Pointer {
 #[derive(Debug, Clone)]
 enum Message {
     Pointer(Pointer),
-    Key(&'static str, bool),
     Modifiers(Modifiers),
     Control(Control),
     Theme(Option<Theme>),
     ToggleHelp,
     Resized(Size),
-    Rescaled(f32),
-    Tick(Instant),
-    Focus(bool),
+    #[cfg(target_os = "macos")]
+    Opened(window::Id),
+    #[cfg(target_os = "macos")]
+    Pinch(f32),
+    Unfocused,
     SystemTheme(theme::Mode),
     Close,
 }
 
 struct Viewer {
     app: MapViewerApp,
-    frame: Arc<Frame>,
-    frame_id: FrameId,
     title: String,
     summary: String,
     hover: String,
@@ -80,36 +77,20 @@ struct Viewer {
     theme: Option<Theme>,
     system: theme::Mode,
     themes: Vec<Option<Theme>>,
-    // Logical size; a 3D frame renders at this times `scale`.
+    // Logical size.
     canvas: Option<Size>,
-    scale: f32,
     // Canvas-local, logical.
     cursor: Vec2,
     hovered: bool,
     modifiers: Modifiers,
-    focused: bool,
-    last_tick: Instant,
+    #[cfg(target_os = "macos")]
+    pinch: Option<Pinch>,
     help: bool,
-}
-
-fn scroll_amount(delta: ScrollDelta) -> f32 {
-    match delta {
-        ScrollDelta::Lines {
-            y,
-            ..
-        } => y * PIXELS_PER_LINE,
-        ScrollDelta::Pixels {
-            y,
-            ..
-        } => y,
-    }
 }
 
 impl Viewer {
     fn new(app: MapViewerApp) -> (Self, Task<Message>) {
         let mut viewer = Self {
-            frame: Arc::new(Frame::default()),
-            frame_id: FrameId::unique(),
             title: format!("bsp-viewer · {}", app.data.map_name),
             summary: app.summary(),
             hover: app.hover_info(),
@@ -122,33 +103,25 @@ impl Viewer {
                 .chain(Theme::ALL.iter().cloned().map(Some))
                 .collect(),
             canvas: None,
-            scale: 1.,
             cursor: Vec2::ZERO,
             hovered: false,
             modifiers: Modifiers::default(),
-            focused: false,
-            last_tick: Instant::now(),
+            #[cfg(target_os = "macos")]
+            pinch: None,
             help: true,
             app,
         };
         viewer.restyle();
         let boot = Task::batch([
             system::theme().map(Message::SystemTheme),
-            window::oldest()
-                .and_then(window::scale_factor)
-                .map(Message::Rescaled),
             window::oldest().and_then(window::gain_focus),
         ]);
         (viewer, boot)
     }
 
     fn refresh(&mut self) {
-        if let Some(canvas) = self.canvas
-            && let Some(frame) = self
-                .app
-                .redraw(Vec2::new(canvas.width, canvas.height), self.scale)
-        {
-            self.frame = frame;
+        if let Some(canvas) = self.canvas {
+            self.app.redraw(Vec2::new(canvas.width, canvas.height));
         }
         let hover_key = self.app.hover_key();
         if hover_key != self.hover_key {
@@ -162,10 +135,6 @@ impl Viewer {
         }
     }
 
-    fn ticking(&self) -> bool {
-        self.focused && self.app.animating()
-    }
-
     fn restyle(&mut self) {
         let shown = self
             .theme
@@ -174,7 +143,7 @@ impl Viewer {
         self.app.set_style(CanvasColors::from_theme(&shown));
     }
 
-    // Returns the query text a click or completed probe produced.
+    // Returns the query text a click or completed drag produced.
     fn pointer(&mut self, pointer: Pointer) -> Option<String> {
         match pointer {
             Pointer::Hovered(position) => {
@@ -195,12 +164,7 @@ impl Viewer {
                     self.app.pointer_move(Some(self.cursor));
                 }
             }
-            Pointer::Pressed(button) => {
-                let command = button == MouseButton::Primary
-                    && (self.modifiers.logo() || self.modifiers.control());
-                self.app
-                    .pointer_down(button, self.cursor, command, self.modifiers.shift());
-            }
+            Pointer::Pressed(button) => self.app.pointer_down(button, self.cursor, self.modifiers),
             Pointer::Released(button) => {
                 let query = self.app.pointer_up(button, self.cursor);
                 if !self.hovered {
@@ -208,7 +172,7 @@ impl Viewer {
                 }
                 return query;
             }
-            Pointer::Scrolled(delta) => self.app.scroll(self.cursor, scroll_amount(delta)),
+            Pointer::Scrolled(delta) => self.app.scroll(self.cursor, delta, self.modifiers),
         }
         None
     }
@@ -222,7 +186,6 @@ fn copied(result: Result<(), clipboard::Error>) -> Task<Message> {
 }
 
 fn update(viewer: &mut Viewer, message: Message) -> Task<Message> {
-    let ticking = viewer.ticking();
     let mut task = Task::none();
     match message {
         Message::Pointer(pointer) => {
@@ -230,11 +193,7 @@ fn update(viewer: &mut Viewer, message: Message) -> Task<Message> {
                 task = clipboard::write(query).then(copied);
             }
         }
-        Message::Key(key, down) => viewer.app.key(key, down),
-        Message::Modifiers(modifiers) => {
-            viewer.modifiers = modifiers;
-            viewer.app.key("shift", modifiers.shift());
-        }
+        Message::Modifiers(modifiers) => viewer.modifiers = modifiers,
         Message::Control(control) => viewer.app.control(control),
         Message::Theme(choice) => {
             // A pinned theme stops system theme reports, so the stored mode may be stale.
@@ -246,20 +205,17 @@ fn update(viewer: &mut Viewer, message: Message) -> Task<Message> {
         }
         Message::ToggleHelp => viewer.help = !viewer.help,
         Message::Resized(size) => viewer.canvas = Some(size),
-        Message::Rescaled(scale) => viewer.scale = scale,
-        Message::Tick(now) => {
-            viewer.app.advance(
-                now.saturating_duration_since(viewer.last_tick)
-                    .as_secs_f32(),
-            );
-            viewer.last_tick = now;
+        #[cfg(target_os = "macos")]
+        Message::Opened(id) => {
+            let (pinch, install) = Pinch::install(id);
+            viewer.pinch = Some(pinch);
+            task = install.discard();
         }
-        Message::Focus(focused) => {
-            viewer.focused = focused;
-            if !focused {
-                viewer.modifiers = Modifiers::default();
-                viewer.app.release_input();
-            }
+        #[cfg(target_os = "macos")]
+        Message::Pinch(delta) => viewer.app.pinch(delta),
+        Message::Unfocused => {
+            viewer.modifiers = Modifiers::default();
+            viewer.app.release_input();
         }
         Message::SystemTheme(mode) => {
             viewer.system = mode;
@@ -267,48 +223,14 @@ fn update(viewer: &mut Viewer, message: Message) -> Task<Message> {
         }
         Message::Close => return iced::exit(),
     }
-    if !ticking && viewer.ticking() {
-        viewer.last_tick = Instant::now();
-    }
     viewer.refresh();
     task
-}
-
-fn fly_key(key: &Key) -> Option<&'static str> {
-    let Key::Character(character) = key.as_ref() else {
-        return None;
-    };
-    Some(match character {
-        "w" | "W" => "w",
-        "s" | "S" => "s",
-        "a" | "A" => "a",
-        "d" | "D" => "d",
-        "q" | "Q" => "q",
-        "e" | "E" => "e",
-        _ => return None,
-    })
-}
-
-fn key_message(event: &keyboard::Event) -> Option<Message> {
-    match event {
-        keyboard::Event::KeyPressed {
-            key,
-            ..
-        } => fly_key(key).map(|name| Message::Key(name, true)),
-        keyboard::Event::KeyReleased {
-            key,
-            ..
-        } => fly_key(key).map(|name| Message::Key(name, false)),
-        keyboard::Event::ModifiersChanged(modifiers) => Some(Message::Modifiers(*modifiers)),
-    }
 }
 
 // The release listener is unconditional: a tap delivers press and release in one batch.
 fn window_message(event: &Event) -> Option<Message> {
     match event {
-        Event::Window(window::Event::Focused) => Some(Message::Focus(true)),
-        Event::Window(window::Event::Unfocused) => Some(Message::Focus(false)),
-        Event::Window(window::Event::Rescaled(scale)) => Some(Message::Rescaled(*scale)),
+        Event::Window(window::Event::Unfocused) => Some(Message::Unfocused),
         Event::Window(window::Event::CloseRequested) => Some(Message::Close),
         Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
             Some(Message::Pointer(Pointer::Released(MouseButton::Primary)))
@@ -329,17 +251,26 @@ fn cursor_message(event: &Event) -> Option<Message> {
     }
 }
 
+fn modifiers_message(event: &keyboard::Event) -> Option<Message> {
+    match event {
+        keyboard::Event::ModifiersChanged(modifiers) => Some(Message::Modifiers(*modifiers)),
+        _ => None,
+    }
+}
+
 fn subscription(viewer: &Viewer) -> Subscription<Message> {
     let mut subscriptions = vec![
-        keyboard::listen().filter_map(|event| key_message(&event)),
+        keyboard::listen().filter_map(|event| modifiers_message(&event)),
         event::listen_with(|event, _, _| window_message(&event)),
         system::theme_changes().map(Message::SystemTheme),
     ];
+    #[cfg(target_os = "macos")]
+    subscriptions.push(match &viewer.pinch {
+        Some(pinch) => pinch.subscription().map(Message::Pinch),
+        None => window::open_events().map(Message::Opened),
+    });
     if viewer.app.interacting() {
         subscriptions.push(event::listen_with(|event, _, _| cursor_message(&event)));
-    }
-    if viewer.ticking() {
-        subscriptions.push(window::frames().map(Message::Tick));
     }
     Subscription::batch(subscriptions)
 }
@@ -367,18 +298,7 @@ fn sidebar(viewer: &Viewer) -> Element<'_, Message> {
             .line_height(LineHeight::default())
             .boxed(),
         label(viewer.summary.as_str()).boxed(),
-        checkbox("3D view", app.is_3d())
-            .on_toggle(|_| Message::Control(Control::View3D))
-            .boxed(),
     ];
-    if app.is_3d() {
-        rows.extend(Render3DMode::ALL.map(|mode| {
-            tool_button(label(mode.label()).boxed(), app.render_mode() == mode)
-                .width(Length::Fill)
-                .on_press(Message::Control(Control::RenderMode(mode)))
-                .boxed()
-        }));
-    }
     rows.push(section(
         "Layers",
         Layer::ALL.map(|layer| {
@@ -464,20 +384,20 @@ fn help(expanded: bool) -> Element<'static, Message> {
 }
 
 fn map_canvas(viewer: &Viewer) -> Element<'_, Message> {
-    let map: Element<'_, Message> = if viewer.app.is_3d() {
-        frame_view(viewer.frame_id, Arc::clone(&viewer.frame))
-    } else {
-        Canvas::new(&viewer.app)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .boxed()
-    };
+    let map = Canvas::new(&viewer.app)
+        .width(Length::Fill)
+        .height(Length::Fill);
     let frame = mouse_area(map)
         .on_move(|position| Message::Pointer(Pointer::Hovered(position)))
         .on_exit(Message::Pointer(Pointer::Exited))
         .on_press(Message::Pointer(Pointer::Pressed(MouseButton::Primary)))
         .on_middle_press(Message::Pointer(Pointer::Pressed(MouseButton::Middle)))
-        .on_scroll(|delta| Message::Pointer(Pointer::Scrolled(delta)));
+        .on_scroll(|delta| Message::Pointer(Pointer::Scrolled(delta)))
+        .interaction(if viewer.app.grabbing() {
+            Interaction::Grabbing
+        } else {
+            Interaction::Idle
+        });
     let frame = sensor(frame).on_resize(Message::Resized);
     Stack::with_children([frame.boxed(), help(viewer.help)])
         .width(Length::Fill)
@@ -529,7 +449,7 @@ mod tests {
     use wad::WadData;
 
     use super::*;
-    use crate::viewer::{Camera3D, extract_viewer_data};
+    use crate::viewer::extract_viewer_data;
 
     #[test]
     fn query_result_is_copied_and_hover_text_tracks_pointer() {
@@ -548,7 +468,7 @@ mod tests {
             .num;
         let sector = usize::try_from(sector).expect("sector numbers are non-negative");
         let data = extract_viewer_data("E1M1", &level, &wad);
-        let (mut viewer, _) = Viewer::new(MapViewerApp::new(data, None, None, Camera3D::default()));
+        let (mut viewer, _) = Viewer::new(MapViewerApp::new(data));
         let _ = update(&mut viewer, Message::Resized(Size::new(160., 120.)));
         let in_sector = |app: &MapViewerApp| {
             app.selection_key()

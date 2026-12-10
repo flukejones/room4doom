@@ -2,12 +2,15 @@ mod ui;
 mod viewer;
 
 use argh::FromArgs;
+use glam::Vec2;
 use level::LevelData;
 use level::special_encode::encode_sector;
 use log::{error, info};
-use math::FixedT;
 use serde::Serialize;
+use std::collections::HashMap;
+use std::fs;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::process::exit;
 use wad::WadData;
 
@@ -66,14 +69,15 @@ struct DumpCmd {
 #[argh(subcommand, name = "view")]
 struct ViewCmd {}
 
-fn load_map(args: &Args, wad: &WadData) -> std::pin::Pin<Box<LevelData>> {
-    let flat_lookup: std::collections::HashMap<String, usize> = wad
+fn load_map(args: &Args, wad: &WadData) -> Pin<Box<LevelData>> {
+    let flat_lookup: HashMap<String, usize> = wad
         .flats_iter()
         .enumerate()
         .map(|(i, f)| (f.name.clone(), i))
         .collect();
 
     let mut level_data = Box::pin(LevelData::default());
+    // SAFETY: `load` fills the level in place; nothing moves it out of the pin.
     unsafe { level_data.as_mut().get_unchecked_mut() }.load(
         &args.map,
         |name| flat_lookup.get(name).copied(),
@@ -157,9 +161,17 @@ fn cmd_sectors(args: &Args) {
     println!("{}", serde_json::to_string_pretty(&sectors).unwrap());
 }
 
-fn cmd_diag(args: &Args) {
-    use glam::Vec2;
+/// Subsector polygons by defect, counted as `cmd_diag` finds them.
+#[derive(Default)]
+struct DiagCounts {
+    empty: usize,
+    degenerate: usize,
+    non_convex: usize,
+    oversized: usize,
+    world_bound: usize,
+}
 
+fn cmd_diag(args: &Args) {
     let wad = load_wad(args);
     let level_data = load_map(args, &wad);
     let carved: Vec<Vec<Vec2>> = (0..level_data.bsp_3d.leaves.len())
@@ -180,104 +192,114 @@ fn cmd_diag(args: &Args) {
         map_area
     );
 
-    let mut empty = 0;
-    let mut degenerate = 0;
-    let mut non_convex = 0;
-    let mut oversized = 0;
-    let mut world_bound = 0;
-
+    let mut counts = DiagCounts::default();
     for (i, poly) in carved.iter().enumerate() {
         let sector_id = level_data.bsp_3d.leaves[i].sector.num as usize;
-
-        if poly.len() < 3 {
-            if poly.is_empty() {
-                empty += 1;
-            } else {
-                degenerate += 1;
-                println!(
-                    "  ss{i} (sector {sector_id}): DEGENERATE ({} verts)",
-                    poly.len()
-                );
-            }
-            continue;
-        }
-
-        let has_world_bound = poly
-            .iter()
-            .any(|v| v.x.abs() > 30000.0 || v.y.abs() > 30000.0);
-        if has_world_bound {
-            world_bound += 1;
-            let min = poly
-                .iter()
-                .fold(Vec2::splat(f32::MAX), |acc, v| acc.min(*v));
-            let max = poly
-                .iter()
-                .fold(Vec2::splat(f32::MIN), |acc, v| acc.max(*v));
-            println!(
-                "  ss{i} (sector {sector_id}): WORLD_BOUND {} verts, bounds ({:.0},{:.0})-({:.0},{:.0})",
-                poly.len(),
-                min.x,
-                min.y,
-                max.x,
-                max.y
-            );
-        }
-
-        let area = polygon_area(poly).abs();
-        if area > map_area * 0.1 {
-            oversized += 1;
-            println!(
-                "  ss{i} (sector {sector_id}): OVERSIZED {} verts, area {:.0} ({:.1}% of map)",
-                poly.len(),
-                area,
-                area / map_area * 100.0
-            );
-        }
-
-        let n = poly.len();
-        let mut pos = 0;
-        let mut neg = 0;
-        let mut min_cross = f32::MAX;
-        let mut max_cross = f32::MIN;
-        for j in 0..n {
-            let a = poly[j];
-            let b = poly[(j + 1) % n];
-            let c = poly[(j + 2) % n];
-            let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
-            if cross > 1e-4 {
-                pos += 1;
-                min_cross = min_cross.min(cross);
-                max_cross = max_cross.max(cross);
-            } else if cross < -1e-4 {
-                neg += 1;
-                min_cross = min_cross.min(cross);
-                max_cross = max_cross.max(cross);
-            }
-        }
-        if pos > 0 && neg > 0 {
-            non_convex += 1;
-            let outlier = if pos < neg { max_cross } else { min_cross };
-            println!(
-                "  ss{i} (sector {sector_id}): NON_CONVEX {} verts, +{pos}/-{neg} cross products (outlier: {outlier:.6})",
-                poly.len()
-            );
-        }
+        diagnose_polygon(i, sector_id, poly, map_area, &mut counts);
     }
 
     println!("\nSummary:");
     println!("  Total subsectors: {}", carved.len());
-    println!("  Empty (0 verts):  {empty}");
-    println!("  Degenerate (<3):  {degenerate}");
-    println!("  Non-convex:       {non_convex}");
-    println!("  Oversized:        {oversized}");
-    println!("  World-bound:      {world_bound}");
+    println!("  Empty (0 verts):  {}", counts.empty);
+    println!("  Degenerate (<3):  {}", counts.degenerate);
+    println!("  Non-convex:       {}", counts.non_convex);
+    println!("  Oversized:        {}", counts.oversized);
+    println!("  World-bound:      {}", counts.world_bound);
     println!(
         "  OK:               {}",
-        carved.len() - empty - degenerate - non_convex - oversized - world_bound
+        carved.len()
+            - counts.empty
+            - counts.degenerate
+            - counts.non_convex
+            - counts.oversized
+            - counts.world_bound
     );
 }
 
-fn polygon_area(verts: &[glam::Vec2]) -> f32 {
+/// Print and count each defect of one subsector polygon.
+fn diagnose_polygon(
+    i: usize,
+    sector_id: usize,
+    poly: &[Vec2],
+    map_area: f32,
+    counts: &mut DiagCounts,
+) {
+    if poly.is_empty() {
+        counts.empty += 1;
+        return;
+    }
+    if poly.len() < 3 {
+        counts.degenerate += 1;
+        println!(
+            "  ss{i} (sector {sector_id}): DEGENERATE ({} verts)",
+            poly.len()
+        );
+        return;
+    }
+
+    if poly
+        .iter()
+        .any(|v| v.x.abs() > 30000.0 || v.y.abs() > 30000.0)
+    {
+        counts.world_bound += 1;
+        let min = poly
+            .iter()
+            .fold(Vec2::splat(f32::MAX), |acc, v| acc.min(*v));
+        let max = poly
+            .iter()
+            .fold(Vec2::splat(f32::MIN), |acc, v| acc.max(*v));
+        println!(
+            "  ss{i} (sector {sector_id}): WORLD_BOUND {} verts, bounds ({:.0},{:.0})-({:.0},{:.0})",
+            poly.len(),
+            min.x,
+            min.y,
+            max.x,
+            max.y
+        );
+    }
+
+    let area = polygon_area(poly).abs();
+    if area > map_area * 0.1 {
+        counts.oversized += 1;
+        println!(
+            "  ss{i} (sector {sector_id}): OVERSIZED {} verts, area {:.0} ({:.1}% of map)",
+            poly.len(),
+            area,
+            area / map_area * 100.0
+        );
+    }
+
+    let n = poly.len();
+    let mut pos = 0;
+    let mut neg = 0;
+    let mut min_cross = f32::MAX;
+    let mut max_cross = f32::MIN;
+    for j in 0..n {
+        let a = poly[j];
+        let b = poly[(j + 1) % n];
+        let c = poly[(j + 2) % n];
+        let cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+        if cross > 1e-4 {
+            pos += 1;
+        } else if cross < -1e-4 {
+            neg += 1;
+        } else {
+            continue;
+        }
+        min_cross = min_cross.min(cross);
+        max_cross = max_cross.max(cross);
+    }
+    if pos > 0 && neg > 0 {
+        counts.non_convex += 1;
+        let outlier = if pos < neg { max_cross } else { min_cross };
+        println!(
+            "  ss{i} (sector {sector_id}): NON_CONVEX {} verts, +{pos}/-{neg} cross products (outlier: {outlier:.6})",
+            poly.len()
+        );
+    }
+}
+
+fn polygon_area(verts: &[Vec2]) -> f32 {
     let n = verts.len();
     let mut area = 0.0;
     for i in 0..n {
@@ -356,7 +378,7 @@ fn cmd_dump(args: &Args, cmd: &DumpCmd) {
     let level_data = load_map(args, &wad);
     let vert_base = level_data.vertexes.as_ptr();
 
-    let carved: Vec<Vec<glam::Vec2>> = (0..level_data.bsp_3d.leaves.len())
+    let carved: Vec<Vec<Vec2>> = (0..level_data.bsp_3d.leaves.len())
         .map(|ss| viewer::data::subsector_floor_outline(&level_data.bsp_3d, ss))
         .collect();
 
@@ -392,8 +414,10 @@ fn cmd_dump(args: &Args, cmd: &DumpCmd) {
             .iter()
             .enumerate()
             .map(|(i, ld)| {
-                let v1_idx = unsafe { ld.v1.as_ptr().offset_from(vert_base as *mut _) as usize };
-                let v2_idx = unsafe { ld.v2.as_ptr().offset_from(vert_base as *mut _) as usize };
+                // SAFETY: linedef vertex pointers point into this level's `vertexes`.
+                let v1_idx = unsafe { ld.v1.as_ptr().offset_from(vert_base.cast_mut()) } as usize;
+                // SAFETY: as above.
+                let v2_idx = unsafe { ld.v2.as_ptr().offset_from(vert_base.cast_mut()) } as usize;
                 DumpLinedef {
                     id: i,
                     v1: v1_idx,
@@ -449,43 +473,17 @@ fn cmd_dump(args: &Args, cmd: &DumpCmd) {
         .output
         .clone()
         .unwrap_or_else(|| format!("{}.json", args.map));
-    std::fs::write(&output_path, &json).expect("Failed to write output file");
+    fs::write(&output_path, &json).expect("Failed to write output file");
     info!("Dumped {} to {}", args.map, output_path);
 }
 
 fn cmd_view(args: &Args) {
     let wad = load_wad(args);
-    let mut level_data = load_map(args, &wad);
+    let level_data = load_map(args, &wad);
     let data = viewer::extract_viewer_data(&args.map, &level_data, &wad);
-    let renderer3d = viewer::Renderer3D::new(&wad, viewer::Render3DMode::Textured, 1280, 760);
-    let spawn = player_spawn_camera(&mut level_data);
-    let app = viewer::MapViewerApp::new(data, Some(level_data), Some(renderer3d), spawn);
-    if let Err(failure) = ui::run(app) {
+    if let Err(failure) = ui::run(viewer::MapViewerApp::new(data)) {
         error!("Viewer failed: {failure}");
         exit(1);
-    }
-}
-
-/// Camera at the player-1 start (thing kind 1), at eye height above its floor.
-fn player_spawn_camera(level: &mut std::pin::Pin<Box<LevelData>>) -> viewer::Camera3D {
-    const VIEWHEIGHT: f32 = 41.0;
-    let lvl = unsafe { level.as_mut().get_unchecked_mut() };
-    let start = lvl.things().iter().find(|t| t.kind == 1).copied();
-    match start {
-        Some(t) => {
-            let (x, y) = (t.x as f32, t.y as f32);
-            let floor = lvl
-                .point_in_subsector(FixedT::from_f32(x), FixedT::from_f32(y))
-                .sector
-                .floorheight
-                .to_f32();
-            viewer::Camera3D {
-                pos: glam::Vec3::new(x, y, floor + VIEWHEIGHT),
-                yaw: (t.angle as f32).to_radians(),
-                pitch: 0.0,
-            }
-        }
-        None => viewer::Camera3D::default(),
     }
 }
 

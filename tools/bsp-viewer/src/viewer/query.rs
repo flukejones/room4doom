@@ -1,9 +1,12 @@
-use std::fmt::Write;
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
 use glam::Vec2;
 
 use super::MapViewerApp;
-use super::geom::*;
+use super::geom::{
+    line_intersects_polygon, point_in_rect, polygon_inside_rect, segments_intersect,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum DragTool {
@@ -187,7 +190,7 @@ impl MapViewerApp {
         }
 
         let _ = writeln!(buf, "# sectors");
-        let mut seen_sectors = std::collections::BTreeSet::new();
+        let mut seen_sectors = BTreeSet::new();
         for ss in &self.data.subsectors {
             if ss.vertices.len() < 3 {
                 continue;

@@ -21,11 +21,11 @@ serde_json.workspace = true
 glam.workspace = true
 iced.workspace = true
 ui-common.workspace = true
-software3d.workspace = true
-pic-data.workspace = true
-render-common.workspace = true
-math.workspace = true
 
 [dev-dependencies]
 iced_test.workspace = true
+math.workspace = true
 test-utils.workspace = true
+
+[lints]
+workspace = true

@@ -5,7 +5,6 @@ pub mod appearance;
 mod appkit;
 pub mod draft;
 pub mod form;
-pub mod frame_view;
 #[cfg(target_os = "macos")]
 mod glass;
 pub mod icons;
@@ -25,7 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub use iced::Element;
 pub use intercept::intercept_keys;
 
-// Never reused: a reinstalled subscription restarts, a new frame view gets a fresh texture.
+// Never reused: a reinstalled subscription restarts with a fresh id.
 fn next_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     NEXT.fetch_add(1, Ordering::Relaxed)

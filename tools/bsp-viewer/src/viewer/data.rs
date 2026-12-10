@@ -1,7 +1,11 @@
-use glam::Vec2;
+use std::collections::HashMap;
+use std::mem;
+
+use glam::{Vec2, Vec3};
 use iced::Color;
 use level::special_encode::encode_sector;
 use level::{BSP3D, LevelData, Node3D, is_leaf, leaf_index};
+use log::warn;
 use wad::WadData;
 use wad::types::WadPalette;
 
@@ -21,8 +25,8 @@ pub struct ViewerData {
     pub divlines: Vec<ViewDivline>,
     pub vertices: Vec<ViewVertex>,
     pub ss_divline_path: Vec<Vec<usize>>,
-    pub floor_height_value: Vec<f32>,
-    pub floor_texture_color: Vec<Color>,
+    /// Per sector: its floor flat's average colour, brightened by floor height.
+    pub sector_fill: Vec<Color>,
 }
 
 pub struct ViewLinedef {
@@ -61,13 +65,11 @@ pub struct ViewSubsector {
     pub polygons: Vec<ViewPolygon>,
     pub aabb_min: Vec2,
     pub aabb_max: Vec2,
-    #[allow(dead_code)]
-    pub wall_linedef_ids: Vec<usize>,
 }
 
 pub struct ViewPolygon {
     pub kind: String,
-    pub vertices: Vec<glam::Vec3>,
+    pub vertices: Vec<Vec3>,
 }
 
 pub struct ViewDivline {
@@ -84,8 +86,48 @@ pub struct ViewVertex {
 
 pub fn extract_viewer_data(map_name: &str, level_data: &LevelData, wad: &WadData) -> ViewerData {
     let extents = level_data.get_map_extents();
+    let linedefs = linedefs(level_data);
+    let vertices = vertices(level_data, &linedefs);
+    let sectors: Vec<ViewSector> = level_data
+        .sectors
+        .iter()
+        .map(|s| ViewSector {
+            floor_height: s.floorheight.to_f32(),
+            ceiling_height: s.ceilingheight.to_f32(),
+            light_level: s.lightlevel,
+            special: encode_sector(s.special),
+            tag: s.tag,
+        })
+        .collect();
+    let sector_fill = sector_fill(level_data, wad, &sectors);
 
-    let linedefs: Vec<ViewLinedef> = level_data
+    let mut divlines = Vec::new();
+    let mut ss_divline_path = vec![Vec::new(); level_data.subsectors.len()];
+    collect_divline_paths(
+        level_data.bsp_3d.root_node(),
+        level_data.bsp_3d.nodes(),
+        &mut divlines,
+        &mut Vec::new(),
+        &mut ss_divline_path,
+    );
+
+    ViewerData {
+        map_name: map_name.to_owned(),
+        min: extents.min_vertex,
+        max: extents.max_vertex,
+        linedefs,
+        segments: segments(level_data),
+        sectors,
+        subsectors: subsectors(&level_data.bsp_3d),
+        divlines,
+        vertices,
+        ss_divline_path,
+        sector_fill,
+    }
+}
+
+fn linedefs(level_data: &LevelData) -> Vec<ViewLinedef> {
+    level_data
         .linedefs
         .iter()
         .enumerate()
@@ -99,9 +141,94 @@ pub fn extract_viewer_data(map_name: &str, level_data: &LevelData, wad: &WadData
             special: ld.default_special,
             tag: ld.tag,
         })
-        .collect();
+        .collect()
+}
 
-    let segments: Vec<ViewSegment> = level_data
+/// Map vertices with the linedefs ending on each, matched by exact position.
+fn vertices(level_data: &LevelData, linedefs: &[ViewLinedef]) -> Vec<ViewVertex> {
+    let pos_key = |v: Vec2| -> (u32, u32) { (v.x.to_bits(), v.y.to_bits()) };
+    let pos_to_vidx: HashMap<(u32, u32), usize> = level_data
+        .vertexes
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| (pos_key(v.pos), i))
+        .collect();
+    let mut vert_ld_ids: Vec<Vec<usize>> = vec![Vec::new(); level_data.vertexes.len()];
+    for ld in linedefs {
+        for end in [ld.v1, ld.v2] {
+            if let Some(&vi) = pos_to_vidx.get(&pos_key(end)) {
+                vert_ld_ids[vi].push(ld.index);
+            }
+        }
+    }
+    level_data
+        .vertexes
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| ViewVertex {
+            index: i,
+            pos: v.pos,
+            linedef_ids: mem::take(&mut vert_ld_ids[i]),
+        })
+        .collect()
+}
+
+/// Each sector's floor flat averaged to one colour, its peak channel set by floor height.
+fn sector_fill(level_data: &LevelData, wad: &WadData, sectors: &[ViewSector]) -> Vec<Color> {
+    let (min_h, max_h) = sectors.iter().fold((f32::MAX, f32::MIN), |(lo, hi), s| {
+        (lo.min(s.floor_height), hi.max(s.floor_height))
+    });
+    let range = max_h - min_h;
+    let half_band = (BRIGHTNESS_MAX - BRIGHTNESS_MIN) * 0.5 * (range / BRIGHTNESS_REF_RANGE);
+    let brightness = |floor_height: f32| {
+        if range <= 0.0 {
+            BRIGHTNESS_CENTER
+        } else {
+            let t = (floor_height - min_h) / range;
+            (BRIGHTNESS_CENTER - half_band + t * 2.0 * half_band)
+                .clamp(BRIGHTNESS_MIN, BRIGHTNESS_MAX)
+        }
+    };
+    let palette = wad
+        .lump_iter::<WadPalette>("PLAYPAL")
+        .next()
+        .expect("a WAD carries PLAYPAL");
+    let flats: Vec<_> = wad.flats_iter().collect();
+    level_data
+        .sectors
+        .iter()
+        .zip(sectors)
+        .map(|(s, view)| {
+            let base = match flats.get(s.floorpic) {
+                Some(f) if !f.data.is_empty() => {
+                    let mut sum = [0_u64; 3];
+                    for &pi in &f.data {
+                        let c = palette.0[pi as usize];
+                        sum[0] += u64::from((c >> 16) & 0xFF);
+                        sum[1] += u64::from((c >> 8) & 0xFF);
+                        sum[2] += u64::from(c & 0xFF);
+                    }
+                    let count = f.data.len() as u64;
+                    let [r, g, b] = sum.map(|channel| {
+                        u8::try_from(channel / count).expect("an average of bytes fits a byte")
+                    });
+                    Color::from_rgb8(r, g, b)
+                }
+                _ => Color::from_rgb8(128, 128, 128),
+            };
+            let peak = base.r.max(base.g).max(base.b).max(1. / 255.);
+            let scale = brightness(view.floor_height) / peak;
+            Color::from_rgb(
+                (base.r * scale).min(1.),
+                (base.g * scale).min(1.),
+                (base.b * scale).min(1.),
+            )
+        })
+        .collect()
+}
+
+fn segments(level_data: &LevelData) -> Vec<ViewSegment> {
+    level_data
         .segments
         .iter()
         .enumerate()
@@ -114,98 +241,11 @@ pub fn extract_viewer_data(map_name: &str, level_data: &LevelData, wad: &WadData
             back_sector_id: seg.backsector.as_ref().map(|s| s.num as usize),
             subsector: seg.subsector,
         })
-        .collect();
+        .collect()
+}
 
-    let sectors: Vec<ViewSector> = level_data
-        .sectors
-        .iter()
-        .map(|s| ViewSector {
-            floor_height: s.floorheight.to_f32(),
-            ceiling_height: s.ceilingheight.to_f32(),
-            light_level: s.lightlevel,
-            special: encode_sector(s.special),
-            tag: s.tag,
-        })
-        .collect();
-
-    let floor_height_value: Vec<f32> = {
-        let min_h = sectors
-            .iter()
-            .map(|s| s.floor_height)
-            .fold(f32::MAX, f32::min);
-        let max_h = sectors
-            .iter()
-            .map(|s| s.floor_height)
-            .fold(f32::MIN, f32::max);
-        let range = max_h - min_h;
-        let half_band = (BRIGHTNESS_MAX - BRIGHTNESS_MIN) * 0.5 * (range / BRIGHTNESS_REF_RANGE);
-        sectors
-            .iter()
-            .map(|s| {
-                if range <= 0.0 {
-                    BRIGHTNESS_CENTER
-                } else {
-                    let t = (s.floor_height - min_h) / range;
-                    (BRIGHTNESS_CENTER - half_band + t * 2.0 * half_band)
-                        .clamp(BRIGHTNESS_MIN, BRIGHTNESS_MAX)
-                }
-            })
-            .collect()
-    };
-
-    let floor_texture_color: Vec<Color> = {
-        let palette = wad.lump_iter::<WadPalette>("PLAYPAL").next().unwrap();
-        let flats: Vec<_> = wad.flats_iter().collect();
-        level_data
-            .sectors
-            .iter()
-            .map(|s| match flats.get(s.floorpic) {
-                Some(f) if !f.data.is_empty() => {
-                    let (mut r, mut g, mut b) = (0u64, 0u64, 0u64);
-                    let count = f.data.len() as u64;
-                    for &pi in &f.data {
-                        let c = palette.0[pi as usize];
-                        r += ((c >> 16) & 0xFF) as u64;
-                        g += ((c >> 8) & 0xFF) as u64;
-                        b += (c & 0xFF) as u64;
-                    }
-                    Color::from_rgb8((r / count) as u8, (g / count) as u8, (b / count) as u8)
-                }
-                _ => Color::from_rgb8(128, 128, 128),
-            })
-            .collect()
-    };
-
-    let pos_key = |v: Vec2| -> (u32, u32) { (v.x.to_bits(), v.y.to_bits()) };
-    let pos_to_vidx: std::collections::HashMap<(u32, u32), usize> = level_data
-        .vertexes
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| (pos_key(v.pos), i))
-        .collect();
-    let mut vert_ld_ids: Vec<Vec<usize>> = vec![Vec::new(); level_data.vertexes.len()];
-    for ld in &linedefs {
-        if let Some(&vi) = pos_to_vidx.get(&pos_key(ld.v1)) {
-            vert_ld_ids[vi].push(ld.index);
-        }
-        if let Some(&vi) = pos_to_vidx.get(&pos_key(ld.v2)) {
-            vert_ld_ids[vi].push(ld.index);
-        }
-    }
-    drop(pos_to_vidx);
-    let vertices: Vec<ViewVertex> = level_data
-        .vertexes
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| ViewVertex {
-            index: i,
-            pos: v.pos,
-            linedef_ids: std::mem::take(&mut vert_ld_ids[i]),
-        })
-        .collect();
-
-    let bsp = &level_data.bsp_3d;
-    let subsectors: Vec<ViewSubsector> = (0..bsp.leaves.len())
+fn subsectors(bsp: &BSP3D) -> Vec<ViewSubsector> {
+    (0..bsp.leaves.len())
         .map(|i| {
             let leaf = &bsp.leaves[i];
             let sector_id = leaf.sector.num as usize;
@@ -213,74 +253,35 @@ pub fn extract_viewer_data(map_name: &str, level_data: &LevelData, wad: &WadData
             if verts.len() >= 3 {
                 validate_polygon(i, sector_id, &verts);
             }
-            let mut wall_linedef_ids: Vec<usize> = bsp
-                .leaf_poly_indices(i)
-                .filter_map(|gi| bsp.polygons[gi].linedef.as_ref().map(|ld| ld.num))
-                .collect();
-            wall_linedef_ids.sort_unstable();
-            wall_linedef_ids.dedup();
-            let view_polys: Vec<ViewPolygon> = bsp
-                .leaf_poly_indices(i)
-                .map(|gi| {
-                    let p = &bsp.polygons[gi];
-                    let kind = match &p.linedef {
-                        Some(ld) => {
-                            format!("{:?} ld={}", bsp.wall_slot(gi).expect("wall"), ld.num)
-                        }
-                        None => {
-                            if p.normal.z > 0.0 {
-                                "floor".into()
-                            } else {
-                                "ceiling".into()
-                            }
-                        }
-                    };
-                    let vertices: Vec<glam::Vec3> = bsp
-                        .poly_vert_indices(gi)
-                        .iter()
-                        .map(|&vi| bsp.vertices[vi])
-                        .collect();
-                    ViewPolygon {
-                        kind,
-                        vertices,
-                    }
-                })
-                .collect();
             ViewSubsector {
                 index: i,
                 sector_id,
                 vertices: verts,
-                polygons: view_polys,
+                polygons: bsp
+                    .leaf_poly_indices(i)
+                    .map(|gi| view_polygon(bsp, gi))
+                    .collect(),
                 aabb_min: leaf.aabb.min.truncate(),
                 aabb_max: leaf.aabb.max.truncate(),
-                wall_linedef_ids,
             }
         })
-        .collect();
+        .collect()
+}
 
-    let mut divlines = Vec::new();
-    let mut ss_divline_path = vec![Vec::new(); level_data.subsectors.len()];
-    collect_divline_paths(
-        level_data.bsp_3d.root_node(),
-        level_data.bsp_3d.nodes(),
-        &mut divlines,
-        &mut Vec::new(),
-        &mut ss_divline_path,
-    );
-
-    ViewerData {
-        map_name: map_name.to_string(),
-        min: extents.min_vertex,
-        max: extents.max_vertex,
-        linedefs,
-        segments,
-        sectors,
-        subsectors,
-        divlines,
-        vertices,
-        ss_divline_path,
-        floor_height_value,
-        floor_texture_color,
+fn view_polygon(bsp: &BSP3D, gi: usize) -> ViewPolygon {
+    let p = &bsp.polygons[gi];
+    let kind = match &p.linedef {
+        Some(ld) => format!("{:?} ld={}", bsp.wall_slot(gi).expect("wall"), ld.num),
+        None if p.normal.z > 0.0 => "floor".into(),
+        None => "ceiling".into(),
+    };
+    ViewPolygon {
+        kind,
+        vertices: bsp
+            .poly_vert_indices(gi)
+            .iter()
+            .map(|&vi| bsp.vertices[vi])
+            .collect(),
     }
 }
 
@@ -313,9 +314,7 @@ fn collect_divline_paths(
     path.pop();
 }
 
-/// A subsector's floor polygon projected to XY (replaces the build-time carved
-/// polygon, which no longer survives to runtime). Empty when the leaf has no
-/// floor polygon (sky floor or degenerate subsector).
+/// A subsector's floor polygon projected to XY; empty when the leaf has no floor polygon (sky floor or degenerate subsector).
 pub fn subsector_floor_outline(bsp3d: &BSP3D, subsector_id: usize) -> Vec<Vec2> {
     bsp3d
         .leaf_floor_polys(subsector_id)
@@ -338,10 +337,9 @@ fn validate_polygon(subsector_id: usize, sector_id: usize, verts: &[Vec2]) {
 
     for (i, v) in verts.iter().enumerate() {
         if !v.x.is_finite() || !v.y.is_finite() {
-            log::warn!(
+            warn!(
                 "ss{subsector_id} (sector {sector_id}): vertex {i}/{n} non-finite ({}, {})",
-                v.x,
-                v.y
+                v.x, v.y
             );
             return;
         }
@@ -369,14 +367,14 @@ fn validate_polygon(subsector_id: usize, sector_id: usize, verts: &[Vec2]) {
             .iter()
             .map(|v| format!("({:.1},{:.1})", v.x, v.y))
             .collect();
-        log::warn!(
+        warn!(
             "ss{subsector_id} (sector {sector_id}): degenerate polygon, {n} verts, area={area:.4}, \
              verts=[{}]{}",
             seg_info.join(", "),
             if dupes.is_empty() {
                 String::new()
             } else {
-                format!(", duplicate pairs: {:?}", dupes)
+                format!(", duplicate pairs: {dupes:?}")
             }
         );
     }

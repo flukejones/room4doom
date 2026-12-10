@@ -1,4 +1,6 @@
-//! Static broad phase for hover queries; exact geometry tests stay in the viewer.
+//! Static broad phase for hover queries and draw culling; exact geometry tests stay in the viewer.
+use std::ops::Range;
+
 use glam::Vec2;
 
 struct Entry {
@@ -10,7 +12,7 @@ struct Entry {
 struct Node {
     min: Vec2,
     max: Vec2,
-    range: std::ops::Range<usize>,
+    range: Range<usize>,
     children: Option<[usize; 2]>,
 }
 
@@ -39,7 +41,7 @@ impl SpatialIndex {
         index
     }
 
-    fn build(&mut self, range: std::ops::Range<usize>) -> usize {
+    fn build(&mut self, range: Range<usize>) -> usize {
         let mut min = Vec2::splat(f32::INFINITY);
         let mut max = Vec2::splat(f32::NEG_INFINITY);
         for entry in &self.entries[range.clone()] {
@@ -67,17 +69,26 @@ impl SpatialIndex {
         slot
     }
 
-    pub fn query(&self, point: Vec2, radius: f32, output: &mut Vec<usize>) {
-        output.clear();
-        if !point.is_finite() || !radius.is_finite() || radius < 0.0 || self.nodes.is_empty() {
+    /// Entries whose bounds come within `radius` of `point` on either axis.
+    pub fn around(&self, point: Vec2, radius: f32, output: &mut Vec<usize>) {
+        if radius < 0.0 {
+            output.clear();
             return;
         }
-        self.visit(
-            0,
+        self.within(
             point - Vec2::splat(radius),
             point + Vec2::splat(radius),
             output,
         );
+    }
+
+    /// Entries whose bounds overlap the `min`..`max` rectangle, in map order.
+    pub fn within(&self, min: Vec2, max: Vec2, output: &mut Vec<usize>) {
+        output.clear();
+        if !min.is_finite() || !max.is_finite() || self.nodes.is_empty() {
+            return;
+        }
+        self.visit(0, min, max, output);
         // Preserve original map order, including equal-distance and shared-edge ties.
         output.sort_unstable();
     }

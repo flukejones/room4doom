@@ -10,31 +10,27 @@ without opening a window.
 ## Viewer
 
 `src/ui.rs` contains the Iced window, sidebar controls, help panel, input events
-and clipboard writes. The map model, layer drawing, selection, diagnostics,
-camera and moving sectors live in `src/viewer/`.
+and clipboard writes. The map model, layer drawing, selection and diagnostics
+live in `src/viewer/`.
 
-In 2D, `MapViewerApp` is an Iced canvas program. The map layers and the hover,
+`MapViewerApp` is an Iced canvas program. The map layers and the hover,
 selection and drag marks draw into two geometry caches, and
-`MapViewerApp::redraw` clears only the caches a change touched. Points that are
-not finite and polygons with fewer than three corners are skipped before paths
-are built.
-
-In 3D, `redraw` renders the Software3D frame at the window's scale factor,
-capped so neither side exceeds `MAX_FRAME_SIDE` pixels, and returns nothing while
-the view is unchanged. Its `0xAARRGGBB` pixels are written out little-endian as
-BGRA bytes into an `Arc<ui_common::frame_view::Frame>` with the next revision
-number. The `frame_view` shader widget shows it and writes its texture only when
-the revision or the frame size changes. Frames do not use an Iced image: Iced
-uploads RGBA images over 2 MiB off-thread, and a window-sized frame exceeds that.
+`MapViewerApp::redraw` clears only the caches a change touched. A map redraw
+builds paths only for the subsectors, linedefs, segments and vertices whose
+bounds meet the viewport, found through the same spatial indices hover uses,
+and fills each sector's visible subsectors as one path. Points that are not
+finite and polygons with fewer than three corners are skipped before paths are
+built.
 
 ## Controls
 
-- Drag to pan in 2D or look in 3D; scroll to zoom in 2D.
-- Click a subsector to pin or unpin its selection.
-- Cmd/Ctrl+click queries a sector. Cmd/Ctrl+drag probes a line;
-  Cmd/Ctrl+Shift+drag queries a rectangle. Queries print and copy to the clipboard.
-- In 3D, WASD moves, Q/E moves down/up, Shift moves faster, and clicking activates
-  doors or lifts.
+The view bindings match the map editor's.
+
+- Middle-drag, Alt+drag or a two-finger scroll pans.
+- The mouse wheel, Ctrl+scroll or a trackpad pinch zooms about the pointer.
+- Drag to query a rectangle; click a subsector to pin or unpin its selection.
+- Cmd/Ctrl+drag probes a line; Cmd/Ctrl+click queries a sector. Queries print
+  and copy to the clipboard.
 - The Help box in the map's top-right corner expands or collapses.
 
 ## Appearance
