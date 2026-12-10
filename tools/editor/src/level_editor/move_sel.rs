@@ -169,7 +169,7 @@ impl LevelEditorState {
                 }
             }
         }
-        self.dirty = true;
+        self.undo.mark_dirty();
         Damage::Edited
     }
 
@@ -239,7 +239,7 @@ impl LevelEditorState {
             return Damage::Overlay;
         };
         self.selection.replace(SelItem::Line(far));
-        self.dirty = true;
+        self.undo.mark_dirty();
         Damage::Edited
     }
 

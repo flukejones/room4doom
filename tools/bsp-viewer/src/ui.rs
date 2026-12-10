@@ -1,704 +1,605 @@
-//! GPUI presentation; map behaviour stays in viewer.
-use crate::viewer::{Control, Layer, MapViewerApp, MouseButton, Render3DMode};
+//! Iced window, sidebar, help panel and map frame presentation.
+
+use crate::viewer::{Control, HoverKey, Layer, MapViewerApp, MouseButton, Render3DMode};
 use glam::Vec2;
-use gpui::{
-    App, ClipboardItem, Context, Entity, FocusHandle, MouseButton as GpuiButton, RenderImage,
-    SharedString, StyleRefinement, WeakEntity, Window, div, img, prelude::*, px, size,
+use iced::alignment::Vertical;
+use iced::keyboard::{self, Key, Modifiers};
+use iced::mouse::{self, ScrollDelta};
+use iced::theme::Base as _;
+use iced::time::Instant;
+use iced::widget::text::LineHeight;
+use iced::widget::{
+    Canvas, Column, Container, Row, Scrollable, Stack, Widget as _, container, mouse_area, opaque,
+    sensor, text,
 };
-use std::{sync::Arc, time::Instant};
-use ui_common::theme::Chrome;
-use ui_common::widgets::{
-    Button, ButtonStyle, Clickable, ContextMenu, DropdownMenu, Icon, IconName, Toggle, ToggleState,
-    Toggleable,
+use iced::{
+    Event, Length, Point, Size, Subscription, Task, Theme, Vector, clipboard, event, system, theme,
+    window,
 };
-use ui_common::{TITLEBAR_HEIGHT, color};
-const SIDEBAR_WIDTH: f32 = 240.0;
-const FOOTER_HEIGHT: f32 = 84.0;
-const HELP_WIDTH: f32 = 320.0;
+use log::error;
+use std::cell::Cell;
+use std::iter;
+use std::sync::Arc;
+use ui_common::Element;
+use ui_common::appearance::CanvasColors;
+use ui_common::form::section;
+use ui_common::frame_view::{Frame, FrameId, frame_view};
+use ui_common::icons::{Icon, icon};
+use ui_common::metrics::{CHECKBOX_SPACING, DIALOG_TITLE_SIZE, GAP, LINE_HEIGHT};
+use ui_common::widgets::{button, checkbox, label, pick_list, scrollbar, tool_button};
+use ui_common::window::settings as window_settings;
+
 const HELP: &str = "Drag: pan/look · Scroll: zoom\nWASD: move · QE: up/down · Shift: fast\nCmd/Ctrl+drag: line probe\nCmd/Ctrl+Shift+drag: rectangle query\nCmd/Ctrl+click: sector query\nQueries print and copy to clipboard.";
+const WINDOW_SIZE: Size = Size::new(1280., 800.);
+const SIDEBAR_WIDTH: f32 = 240.;
+const FOOTER_HEIGHT: f32 = 84.;
+const HELP_PANEL_WIDTH: f32 = 320.;
+const PIXELS_PER_LINE: f32 = 40.;
+// Window positions reach the canvas past the sidebar laid out before it.
+const CANVAS_ORIGIN: Vector = Vector::new(SIDEBAR_WIDTH, 0.);
+
+#[derive(Debug, Clone, Copy)]
+enum Pointer {
+    // Canvas-local, from the mouse area.
+    Hovered(Point),
+    Exited,
+    // Window position, only while a drag runs.
+    CursorMoved(Point),
+    Pressed(MouseButton),
+    Released(MouseButton),
+    Scrolled(ScrollDelta),
+}
+
+#[derive(Debug, Clone)]
+enum Message {
+    Pointer(Pointer),
+    Key(&'static str, bool),
+    Modifiers(Modifiers),
+    Control(Control),
+    Theme(Option<Theme>),
+    ToggleHelp,
+    Resized(Size),
+    Rescaled(f32),
+    Tick(Instant),
+    Focus(bool),
+    SystemTheme(theme::Mode),
+    Close,
+}
 
 struct Viewer {
     app: MapViewerApp,
-    controls: Entity<Controls>,
-    focus: FocusHandle,
-    image: Option<Arc<RenderImage>>,
-    revision: u64,
+    frame: Arc<Frame>,
+    frame_id: FrameId,
+    title: String,
+    summary: String,
+    hover: String,
+    hover_key: HoverKey,
+    selection: String,
+    selection_key: Option<usize>,
+    // `None` follows the system with Iced's default Light or Dark.
+    theme: Option<Theme>,
+    system: theme::Mode,
+    themes: Vec<Option<Theme>>,
+    // Logical size; a 3D frame renders at this times `scale`.
+    canvas: Option<Size>,
+    scale: f32,
+    // Canvas-local, logical.
+    cursor: Vec2,
+    hovered: bool,
+    modifiers: Modifiers,
+    focused: bool,
     last_tick: Instant,
-    chrome: Chrome,
-    help_expanded: bool,
-    light_theme: String,
-    dark_theme: String,
-    title: SharedString,
-    hover: SharedString,
-    hover_key: Option<crate::viewer::HoverKey>,
+    help: bool,
 }
 
-#[derive(PartialEq)]
-struct ControlState {
-    view_3d: bool,
-    mode: Render3DMode,
-    layers: [bool; 8],
-    pinned: bool,
-    selection: Option<usize>,
-}
-impl ControlState {
-    fn new(app: &MapViewerApp) -> Self {
-        Self {
-            view_3d: app.is_3d(),
-            mode: app.render_mode(),
-            layers: Layer::ALL.map(|layer| app.layer_enabled(layer)),
-            pinned: app.pinned(),
-            selection: app.selection_key(),
-        }
-    }
-}
-
-// Own the displayed state: reading the viewer during render would make its
-// per-frame notifications invalidate this cached subtree.
-struct Controls {
-    viewer: WeakEntity<Viewer>,
-    state: ControlState,
-    background: [u8; 4],
-    map_name: SharedString,
-    summary: SharedString,
-    selection: SharedString,
-    theme_menu: Option<Entity<ContextMenu>>,
-    theme_label: SharedString,
-    #[cfg(test)]
-    renders: usize,
-}
-impl Controls {
-    fn theme_label(name: &str, variant: ui_common::theme::ThemeVariant) -> SharedString {
-        ui_common::theme::themes_for(variant)
-            .into_iter()
-            .find(|(theme, _)| theme == name)
-            .map_or_else(|| name.into(), |(_, label)| label.into())
-    }
-    fn theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> DropdownMenu {
-        if self.theme_menu.is_none() {
-            let dark = ui_common::theme::is_dark(window.appearance());
-            let variant = if dark {
-                ui_common::theme::ThemeVariant::Dark
-            } else {
-                ui_common::theme::ThemeVariant::Light
-            };
-            let viewer = self.viewer.clone();
-            self.theme_menu = Some(ContextMenu::build(window, cx, |mut menu, _, _| {
-                for (name, label) in ui_common::theme::themes_for(variant) {
-                    let viewer = viewer.clone();
-                    let label: SharedString = label.into();
-                    menu = menu.entry(label, None, move |window, cx| {
-                        let _ = viewer.update(cx, |this, cx| {
-                            if dark {
-                                this.dark_theme.clone_from(&name);
-                            } else {
-                                this.light_theme.clone_from(&name);
-                            }
-                            this.apply_theme(window, cx);
-                        });
-                    });
-                }
-                menu
-            }));
-        }
-        let menu = self.theme_menu.clone().expect("theme menu");
-        DropdownMenu::new("theme", self.theme_label.clone(), move |_, _| menu.clone())
-            .full_width(true)
-    }
-    fn button(
-        &self,
-        id: usize,
-        label: &'static str,
-        selected: bool,
-        control: Control,
-    ) -> gpui::AnyElement {
-        if matches!(control, Control::Layer(_)) {
-            div()
-                .w_full()
-                .py_1()
-                .child(
-                    Toggle::checkbox(
-                        ("checkbox", id),
-                        if selected {
-                            ToggleState::Selected
-                        } else {
-                            ToggleState::Unselected
-                        },
-                    )
-                    .label(label)
-                    .label_color(ui_common::widgets::Color::Default)
-                    .fill()
-                    .on_click({
-                        let viewer = self.viewer.clone();
-                        move |_, _, cx| {
-                            let _ = viewer.update(cx, |this, cx| {
-                                if !this.app.animating() {
-                                    this.last_tick = Instant::now();
-                                }
-                                this.app.control(control);
-                                cx.notify();
-                            });
-                        }
-                    }),
-                )
-                .into_any_element()
-        } else {
-            Button::new(("control", id), label)
-                .full_width()
-                .style(ButtonStyle::Filled)
-                .toggle_state(selected)
-                .on_click({
-                    let viewer = self.viewer.clone();
-                    move |_, _, cx| {
-                        let _ = viewer.update(cx, |this, cx| {
-                            this.app.control(control);
-                            cx.notify();
-                        });
-                    }
-                })
-                .into_any_element()
-        }
-    }
-}
-impl Render for Controls {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
-        {
-            self.renders += 1;
-        }
-        let theme_picker = self.theme_picker(window, cx);
-        let mut controls = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .child(div().text_lg().child(self.map_name.clone()))
-            .child(self.summary.clone())
-            .child(self.button(0, "3D view", self.state.view_3d, Control::View3D));
-        if self.state.view_3d {
-            for (index, mode) in Render3DMode::ALL.into_iter().enumerate() {
-                controls = controls.child(self.button(
-                    10 + index,
-                    mode.label(),
-                    self.state.mode == mode,
-                    Control::RenderMode(mode),
-                ));
-            }
-        }
-        controls = controls.child(div().mt_2().child("Layers"));
-        for (index, layer) in Layer::ALL.into_iter().enumerate() {
-            let selected = self.state.layers[index];
-            controls = controls.child(self.button(
-                20 + index,
-                layer.label(),
-                selected,
-                Control::Layer(layer),
-            ));
-        }
-        controls = controls
-            .child(self.button(30, "Fit map", false, Control::Fit))
-            .child(div().mt_2().child("Theme (follows system)"))
-            .child(theme_picker)
-            .child(div().mt_2().child(if self.state.pinned {
-                "Selected (pinned)"
-            } else {
-                "Selected"
-            }));
-        if self.state.pinned {
-            controls = controls.child(self.button(31, "Unpin selection", false, Control::Unpin));
-        }
-        controls = controls.child(self.selection.clone());
-
-        div()
-            .id("sidebar")
-            .size_full()
-            .overflow_y_scroll()
-            .bg(color(self.background))
-            .child(controls)
+fn scroll_amount(delta: ScrollDelta) -> f32 {
+    match delta {
+        ScrollDelta::Lines {
+            y,
+            ..
+        } => y * PIXELS_PER_LINE,
+        ScrollDelta::Pixels {
+            y,
+            ..
+        } => y,
     }
 }
 
 impl Viewer {
-    fn default_theme_label(appearance: gpui::WindowAppearance) -> SharedString {
-        if ui_common::theme::is_dark(appearance) {
-            Controls::theme_label(
-                ui_common::theme::DEFAULT_DARK_THEME,
-                ui_common::theme::ThemeVariant::Dark,
-            )
-        } else {
-            Controls::theme_label(
-                ui_common::theme::DEFAULT_LIGHT_THEME,
-                ui_common::theme::ThemeVariant::Light,
-            )
-        }
-    }
-    fn new(
-        app: MapViewerApp,
-        focus: FocusHandle,
-        appearance: gpui::WindowAppearance,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let chrome = ui_common::theme::system(appearance).0;
-        let viewer = cx.weak_entity();
-        let controls = cx.new(|_| Controls {
-            viewer,
-            state: ControlState::new(&app),
-            background: chrome.panel_background,
-            map_name: app.data.map_name.as_str().to_owned().into(),
-            summary: app.summary().into(),
-            selection: app.selection_info().into(),
-            theme_menu: None,
-            theme_label: Self::default_theme_label(appearance),
-            #[cfg(test)]
-            renders: 0,
-        });
-        Self {
-            title: format!("bsp-viewer · {}", app.data.map_name).into(),
-            controls,
-            hover: SharedString::default(),
-            hover_key: None,
-            app,
-            focus,
-            image: None,
-            revision: 0,
+    fn new(app: MapViewerApp) -> (Self, Task<Message>) {
+        let mut viewer = Self {
+            frame: Arc::new(Frame::default()),
+            frame_id: FrameId::unique(),
+            title: format!("bsp-viewer · {}", app.data.map_name),
+            summary: app.summary(),
+            hover: app.hover_info(),
+            hover_key: app.hover_key(),
+            selection: app.selection_info(),
+            selection_key: app.selection_key(),
+            theme: None,
+            system: theme::Mode::default(),
+            themes: iter::once(None)
+                .chain(Theme::ALL.iter().cloned().map(Some))
+                .collect(),
+            canvas: None,
+            scale: 1.,
+            cursor: Vec2::ZERO,
+            hovered: false,
+            modifiers: Modifiers::default(),
+            focused: false,
             last_tick: Instant::now(),
-            chrome,
-            help_expanded: true,
-            light_theme: ui_common::theme::DEFAULT_LIGHT_THEME.into(),
-            dark_theme: ui_common::theme::DEFAULT_DARK_THEME.into(),
-        }
-    }
-    fn apply_theme(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let dark = ui_common::theme::is_dark(window.appearance());
-        let (name, variant) = if dark {
-            (&self.dark_theme, ui_common::theme::ThemeVariant::Dark)
-        } else {
-            (&self.light_theme, ui_common::theme::ThemeVariant::Light)
+            help: true,
+            app,
         };
-        let (chrome, canvas) = ui_common::theme::resolve(name, variant);
-        self.app.set_style(canvas);
-        ui_common::apply_chrome(&chrome, dark, cx);
-        self.controls.update(cx, |controls, cx| {
-            controls.background = chrome.panel_background;
-            controls.theme_menu = None;
-            controls.theme_label = Controls::theme_label(name, variant);
-            cx.notify();
-        });
-        self.chrome = chrome;
-        cx.notify();
+        viewer.restyle();
+        let boot = Task::batch([
+            system::theme().map(Message::SystemTheme),
+            window::oldest()
+                .and_then(window::scale_factor)
+                .map(Message::Rescaled),
+            window::oldest().and_then(window::gain_focus),
+        ]);
+        (viewer, boot)
     }
 
-    fn local(point: gpui::Point<gpui::Pixels>) -> Vec2 {
-        Vec2::new(
-            f32::from(point.x) - SIDEBAR_WIDTH,
-            f32::from(point.y) - TITLEBAR_HEIGHT,
-        )
-    }
-    fn help(&self, width: f32, height: f32, cx: &Context<Self>) -> impl IntoElement {
-        let colours = &self.chrome;
-        div()
-            .id("help")
-            .absolute()
-            .top_3()
-            .right_3()
-            .w(px(if self.help_expanded { HELP_WIDTH } else { 84.0 }))
-            .max_w(px((width - 24.0).max(1.0)))
-            .max_h(px((height - 24.0).max(28.0)))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_3()
-            .rounded_md()
-            .shadow_md()
-            .bg(color(colours.panel_background))
-            .occlude()
-            .child(
-                Button::new("toggle-help", "Help")
-                    .start_icon(Icon::new(if self.help_expanded {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
-                    }))
-                    .style(ButtonStyle::Filled)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.help_expanded = !this.help_expanded;
-                        cx.notify();
-                    })),
-            )
-            .when(self.help_expanded, |help| {
-                help.child(
-                    div()
-                        .id("help-text")
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(HELP),
-                )
-            })
-            .on_mouse_down(GpuiButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(GpuiButton::Middle, |_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-                let changed = this
-                    .app
-                    .pointer_move(this.app.interacting().then(|| Self::local(event.position)));
-                cx.stop_propagation();
-                if changed {
-                    cx.notify();
-                }
-            }))
-    }
-    fn release(&mut self, event: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let button = match event.button {
-            GpuiButton::Left => MouseButton::Primary,
-            GpuiButton::Middle => MouseButton::Middle,
-            _ => return,
-        };
-        if !self.app.animating() {
-            self.last_tick = Instant::now();
+    fn refresh(&mut self) {
+        if let Some(canvas) = self.canvas
+            && let Some(frame) = self
+                .app
+                .redraw(Vec2::new(canvas.width, canvas.height), self.scale)
+        {
+            self.frame = frame;
         }
-        if let Some(text) = self.app.pointer_up(button, Self::local(event.position)) {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-        }
-        cx.notify();
-    }
-}
-impl Render for Viewer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colours = &self.chrome;
-        let now = Instant::now();
-        if !window.is_window_active() {
-            self.app.release_input();
-        }
-        self.app
-            .advance(now.duration_since(self.last_tick).as_secs_f32());
-        self.last_tick = now;
-        let viewport = window.viewport_size();
-        let width = (f32::from(viewport.width) - SIDEBAR_WIDTH).max(1.0);
-        let height = (f32::from(viewport.height) - FOOTER_HEIGHT - TITLEBAR_HEIGHT).max(1.0);
-        let frame = self.app.render_frame(width as u32, height as u32);
-        if self.image.is_none() || self.revision != frame.revision {
-            let pixels = std::mem::take(&mut frame.pixels);
-            let rgba = image::RgbaImage::from_raw(frame.size[0], frame.size[1], pixels)
-                .expect("canvas byte count");
-            let next = Arc::new(RenderImage::new([image::Frame::new(rgba)]));
-            if let Some(previous) = self.image.replace(next) {
-                // Dropping the Arc alone leaves the image's GPU atlas entry cached.
-                window
-                    .drop_image(previous)
-                    .unwrap_or_else(|error| log::error!("GPUI canvas eviction failed: {error}"));
-            }
-            self.revision = frame.revision;
-        }
-        if self.app.animating() && window.is_window_active() {
-            window.request_animation_frame();
-        }
-        let state = ControlState::new(&self.app);
-        self.controls.update(cx, |controls, cx| {
-            if controls.state != state {
-                if controls.state.selection != state.selection {
-                    controls.selection = self.app.selection_info().into();
-                }
-                controls.state = state;
-                cx.notify();
-            }
-        });
         let hover_key = self.app.hover_key();
-        if self.hover_key != Some(hover_key) {
-            self.hover_key = Some(hover_key);
-            self.hover = self.app.hover_info().into();
+        if hover_key != self.hover_key {
+            self.hover_key = hover_key;
+            self.hover = self.app.hover_info();
         }
-        let canvas = div()
-            .id("canvas")
-            .relative()
-            .w_full()
-            .h(px(height))
-            .overflow_hidden()
-            .child(
-                img(self.image.as_ref().expect("canvas uploaded").clone())
-                    .w_full()
-                    .h_full(),
-            )
-            .child(self.help(width, height, cx))
-            .on_mouse_down(
-                GpuiButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                    window.focus(&this.focus, cx);
-                    this.app.pointer_down(
-                        MouseButton::Primary,
-                        Self::local(event.position),
-                        event.modifiers.platform || event.modifiers.control,
-                        event.modifiers.shift,
-                    );
-                    cx.notify();
-                }),
-            )
-            .on_mouse_down(
-                GpuiButton::Middle,
-                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.app.pointer_down(
-                        MouseButton::Middle,
-                        Self::local(event.position),
-                        false,
-                        event.modifiers.shift,
-                    );
-                    cx.notify();
-                }),
-            );
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(color(colours.window_background))
-            .text_color(color(colours.text))
-            .text_size(px(12.0))
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                if !this.app.animating() {
-                    this.last_tick = Instant::now();
+        let selection_key = self.app.selection_key();
+        if selection_key != self.selection_key {
+            self.selection_key = selection_key;
+            self.selection = self.app.selection_info();
+        }
+    }
+
+    fn ticking(&self) -> bool {
+        self.focused && self.app.animating()
+    }
+
+    fn restyle(&mut self) {
+        let shown = self
+            .theme
+            .clone()
+            .unwrap_or_else(|| Theme::default(self.system));
+        self.app.set_style(CanvasColors::from_theme(&shown));
+    }
+
+    // Returns the query text a click or completed probe produced.
+    fn pointer(&mut self, pointer: Pointer) -> Option<String> {
+        match pointer {
+            Pointer::Hovered(position) => {
+                self.hovered = true;
+                self.cursor = Vec2::new(position.x, position.y);
+                self.app.pointer_move(Some(self.cursor));
+            }
+            Pointer::Exited => {
+                self.hovered = false;
+                if !self.app.interacting() {
+                    self.app.pointer_move(None);
                 }
-                this.app.key(&event.keystroke.key, true);
-                this.app.key("shift", event.keystroke.modifiers.shift);
-                cx.notify();
-            }))
-            .on_key_up(cx.listener(|this, event: &gpui::KeyUpEvent, _, cx| {
-                this.app.key(&event.keystroke.key, false);
-                this.app.key("shift", event.keystroke.modifiers.shift);
-                cx.notify();
-            }))
-            .on_modifiers_changed(cx.listener(
-                |this, event: &gpui::ModifiersChangedEvent, _, cx| {
-                    this.app.key("shift", event.modifiers.shift);
-                    cx.notify();
-                },
-            ))
-            .on_mouse_move(
-                cx.listener(move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                    let pos = Self::local(event.position);
-                    let changed = this.app.pointer_move(
-                        (pos.x >= 0.0 && pos.x < width && pos.y >= 0.0 && pos.y < height
-                            || this.app.interacting())
-                        .then_some(pos),
-                    );
-                    if changed {
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_up(GpuiButton::Left, cx.listener(Self::release))
-            .on_mouse_up(GpuiButton::Middle, cx.listener(Self::release))
-            .on_mouse_up_out(GpuiButton::Left, cx.listener(Self::release))
-            .on_mouse_up_out(GpuiButton::Middle, cx.listener(Self::release))
-            .on_scroll(cx.listener(move |this, event: &gpui::ScrollEvent, _, cx| {
-                let pos = Self::local(event.position);
-                if pos.x >= 0.0 && pos.x < width && pos.y >= 0.0 && pos.y < height {
-                    let delta = match event.delta {
-                        gpui::ScrollDelta::Pixels(delta) => f32::from(delta.y),
-                        gpui::ScrollDelta::Lines(delta) => delta.y * 40.0,
-                    };
-                    this.app.scroll(pos, delta);
-                    cx.notify();
+            }
+            Pointer::CursorMoved(position) => {
+                if !self.hovered && self.app.interacting() {
+                    let position = position - CANVAS_ORIGIN;
+                    self.cursor = Vec2::new(position.x, position.y);
+                    self.app.pointer_move(Some(self.cursor));
                 }
-            }))
-            .when(TITLEBAR_HEIGHT > 0.0, |root| {
-                root.child(ui_common::titlebar(self.title.clone(), cx))
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        self.controls.clone().cached(
-                            StyleRefinement::default()
-                                .w(px(SIDEBAR_WIDTH))
-                                .h_full()
-                                .flex_shrink_0(),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .child(canvas)
-                            .child(
-                                div()
-                                    .h(px(FOOTER_HEIGHT))
-                                    .w_full()
-                                    .overflow_hidden()
-                                    .p_2()
-                                    .child(self.hover.clone()),
-                            ),
-                    ),
-            )
+            }
+            Pointer::Pressed(button) => {
+                let command = button == MouseButton::Primary
+                    && (self.modifiers.logo() || self.modifiers.control());
+                self.app
+                    .pointer_down(button, self.cursor, command, self.modifiers.shift());
+            }
+            Pointer::Released(button) => {
+                let query = self.app.pointer_up(button, self.cursor);
+                if !self.hovered {
+                    self.app.pointer_move(None);
+                }
+                return query;
+            }
+            Pointer::Scrolled(delta) => self.app.scroll(self.cursor, scroll_amount(delta)),
+        }
+        None
     }
 }
-pub fn run(mut app: MapViewerApp) {
-    let title = format!("bsp-viewer · {}", app.data.map_name);
-    ui_common::application().run(move |cx: &mut App| {
-        ui_common::init("bsp-viewer", cx);
-        app.set_style(ui_common::theme::system(cx.window_appearance()).1);
-        let window = cx.open_window(
-            ui_common::window_options(title.into(), size(px(1280.0), px(800.0)), cx),
-            move |window, cx| {
-                cx.new(|cx: &mut Context<Viewer>| {
-                    cx.observe_window_activation(window, |this, _, cx| {
-                        this.last_tick = Instant::now();
-                        cx.notify();
-                    })
-                    .detach();
-                    cx.observe_window_appearance(window, |this, window, cx| {
-                        this.apply_theme(window, cx);
-                    })
-                    .detach();
-                    let focus = cx.focus_handle();
-                    window.focus(&focus, cx);
-                    Viewer::new(app, focus, window.appearance(), cx)
-                })
-            },
+
+fn copied(result: Result<(), clipboard::Error>) -> Task<Message> {
+    if let Err(error) = result {
+        error!("copying the query failed: {error:?}");
+    }
+    Task::none()
+}
+
+fn update(viewer: &mut Viewer, message: Message) -> Task<Message> {
+    let ticking = viewer.ticking();
+    let mut task = Task::none();
+    match message {
+        Message::Pointer(pointer) => {
+            if let Some(query) = viewer.pointer(pointer) {
+                task = clipboard::write(query).then(copied);
+            }
+        }
+        Message::Key(key, down) => viewer.app.key(key, down),
+        Message::Modifiers(modifiers) => {
+            viewer.modifiers = modifiers;
+            viewer.app.key("shift", modifiers.shift());
+        }
+        Message::Control(control) => viewer.app.control(control),
+        Message::Theme(choice) => {
+            // A pinned theme stops system theme reports, so the stored mode may be stale.
+            if choice.is_none() {
+                task = system::theme().map(Message::SystemTheme);
+            }
+            viewer.theme = choice;
+            viewer.restyle();
+        }
+        Message::ToggleHelp => viewer.help = !viewer.help,
+        Message::Resized(size) => viewer.canvas = Some(size),
+        Message::Rescaled(scale) => viewer.scale = scale,
+        Message::Tick(now) => {
+            viewer.app.advance(
+                now.saturating_duration_since(viewer.last_tick)
+                    .as_secs_f32(),
+            );
+            viewer.last_tick = now;
+        }
+        Message::Focus(focused) => {
+            viewer.focused = focused;
+            if !focused {
+                viewer.modifiers = Modifiers::default();
+                viewer.app.release_input();
+            }
+        }
+        Message::SystemTheme(mode) => {
+            viewer.system = mode;
+            viewer.restyle();
+        }
+        Message::Close => return iced::exit(),
+    }
+    if !ticking && viewer.ticking() {
+        viewer.last_tick = Instant::now();
+    }
+    viewer.refresh();
+    task
+}
+
+fn fly_key(key: &Key) -> Option<&'static str> {
+    let Key::Character(character) = key.as_ref() else {
+        return None;
+    };
+    Some(match character {
+        "w" | "W" => "w",
+        "s" | "S" => "s",
+        "a" | "A" => "a",
+        "d" | "D" => "d",
+        "q" | "Q" => "q",
+        "e" | "E" => "e",
+        _ => return None,
+    })
+}
+
+fn key_message(event: &keyboard::Event) -> Option<Message> {
+    match event {
+        keyboard::Event::KeyPressed {
+            key,
+            ..
+        } => fly_key(key).map(|name| Message::Key(name, true)),
+        keyboard::Event::KeyReleased {
+            key,
+            ..
+        } => fly_key(key).map(|name| Message::Key(name, false)),
+        keyboard::Event::ModifiersChanged(modifiers) => Some(Message::Modifiers(*modifiers)),
+    }
+}
+
+// The release listener is unconditional: a tap delivers press and release in one batch.
+fn window_message(event: &Event) -> Option<Message> {
+    match event {
+        Event::Window(window::Event::Focused) => Some(Message::Focus(true)),
+        Event::Window(window::Event::Unfocused) => Some(Message::Focus(false)),
+        Event::Window(window::Event::Rescaled(scale)) => Some(Message::Rescaled(*scale)),
+        Event::Window(window::Event::CloseRequested) => Some(Message::Close),
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+            Some(Message::Pointer(Pointer::Released(MouseButton::Primary)))
+        }
+        Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Middle)) => {
+            Some(Message::Pointer(Pointer::Released(MouseButton::Middle)))
+        }
+        _ => None,
+    }
+}
+
+fn cursor_message(event: &Event) -> Option<Message> {
+    match event {
+        Event::Mouse(mouse::Event::CursorMoved {
+            position,
+        }) => Some(Message::Pointer(Pointer::CursorMoved(*position))),
+        _ => None,
+    }
+}
+
+fn subscription(viewer: &Viewer) -> Subscription<Message> {
+    let mut subscriptions = vec![
+        keyboard::listen().filter_map(|event| key_message(&event)),
+        event::listen_with(|event, _, _| window_message(&event)),
+        system::theme_changes().map(Message::SystemTheme),
+    ];
+    if viewer.app.interacting() {
+        subscriptions.push(event::listen_with(|event, _, _| cursor_message(&event)));
+    }
+    if viewer.ticking() {
+        subscriptions.push(window::frames().map(Message::Tick));
+    }
+    Subscription::batch(subscriptions)
+}
+
+fn theme_picker(viewer: &Viewer) -> Element<'_, Message> {
+    pick_list(
+        viewer.themes.as_slice(),
+        Some(&viewer.theme),
+        |choice: &Option<Theme>| {
+            choice
+                .as_ref()
+                .map_or_else(|| "System".to_owned(), Theme::to_string)
+        },
+        Message::Theme,
+    )
+    .width(Length::Fill)
+    .boxed()
+}
+
+fn sidebar(viewer: &Viewer) -> Element<'_, Message> {
+    let app = &viewer.app;
+    let mut rows: Vec<Element<'_, Message>> = vec![
+        label(app.data.map_name.as_str())
+            .size(DIALOG_TITLE_SIZE)
+            .line_height(LineHeight::default())
+            .boxed(),
+        label(viewer.summary.as_str()).boxed(),
+        checkbox("3D view", app.is_3d())
+            .on_toggle(|_| Message::Control(Control::View3D))
+            .boxed(),
+    ];
+    if app.is_3d() {
+        rows.extend(Render3DMode::ALL.map(|mode| {
+            tool_button(label(mode.label()).boxed(), app.render_mode() == mode)
+                .width(Length::Fill)
+                .on_press(Message::Control(Control::RenderMode(mode)))
+                .boxed()
+        }));
+    }
+    rows.push(section(
+        "Layers",
+        Layer::ALL.map(|layer| {
+            checkbox(layer.label(), app.layer_enabled(layer))
+                .on_toggle(move |_| Message::Control(Control::Layer(layer)))
+                .boxed()
+        }),
+    ));
+    rows.push(
+        button("Fit map")
+            .on_press(Message::Control(Control::Fit))
+            .boxed(),
+    );
+    rows.push(section("Theme", [theme_picker(viewer)]));
+    let mut selected = Vec::new();
+    if app.pinned() {
+        selected.push(
+            button("Unpin selection")
+                .on_press(Message::Control(Control::Unpin))
+                .boxed(),
         );
-        cx.spawn(async move |cx| {
-            window.await.expect("GPUI window");
-            cx.update(|cx| cx.activate(true));
-        })
-        .detach();
-    });
+    }
+    selected.push(label(viewer.selection.as_str()).boxed());
+    rows.push(section(
+        if app.pinned() {
+            "Selected (pinned)"
+        } else {
+            "Selected"
+        },
+        selected,
+    ));
+    let content = Column::with_children(rows)
+        .spacing(GAP)
+        .padding(GAP)
+        .width(Length::Fill);
+    let scroll: Scrollable<'_, Message, Column<Element<'_, Message>>, Theme> =
+        Scrollable::with_direction(content, scrollbar())
+            .width(Length::Fill)
+            .height(Length::Fill);
+    Container::new(scroll.boxed())
+        .width(SIDEBAR_WIDTH)
+        .height(Length::Fill)
+        .style(container::rounded_box)
+        .boxed()
+}
+
+fn help(expanded: bool) -> Element<'static, Message> {
+    let chevron = if expanded {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    let toggle = Row::with_children([
+        icon(chevron, LINE_HEIGHT, text::default),
+        label("Help").boxed(),
+    ])
+    .spacing(CHECKBOX_SPACING)
+    .align_y(Vertical::Center);
+    let mut rows = vec![
+        tool_button(toggle.boxed(), false)
+            .on_press(Message::ToggleHelp)
+            .boxed(),
+    ];
+    if expanded {
+        let text: Scrollable<'static, Message, Element<'static, Message>, Theme> =
+            Scrollable::with_direction(label(HELP).boxed(), scrollbar());
+        rows.push(text.boxed());
+    }
+    let panel: Container<'static, Column<Element<'static, Message>>, Theme> =
+        Container::new(Column::with_children(rows).spacing(GAP))
+            .padding(GAP)
+            .width(if expanded {
+                Length::Fixed(HELP_PANEL_WIDTH)
+            } else {
+                Length::Shrink
+            })
+            .style(container::rounded_box);
+    Container::new(opaque(panel).capture_scroll(true))
+        .padding(GAP)
+        .align_right(Length::Fill)
+        .align_top(Length::Fill)
+        .boxed()
+}
+
+fn map_canvas(viewer: &Viewer) -> Element<'_, Message> {
+    let map: Element<'_, Message> = if viewer.app.is_3d() {
+        frame_view(viewer.frame_id, Arc::clone(&viewer.frame))
+    } else {
+        Canvas::new(&viewer.app)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed()
+    };
+    let frame = mouse_area(map)
+        .on_move(|position| Message::Pointer(Pointer::Hovered(position)))
+        .on_exit(Message::Pointer(Pointer::Exited))
+        .on_press(Message::Pointer(Pointer::Pressed(MouseButton::Primary)))
+        .on_middle_press(Message::Pointer(Pointer::Pressed(MouseButton::Middle)))
+        .on_scroll(|delta| Message::Pointer(Pointer::Scrolled(delta)));
+    let frame = sensor(frame).on_resize(Message::Resized);
+    Stack::with_children([frame.boxed(), help(viewer.help)])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .boxed()
+}
+
+fn footer(hover: &str) -> Element<'_, Message> {
+    Container::new(label(hover.trim_end()))
+        .padding([GAP / 2., GAP])
+        .width(Length::Fill)
+        .height(FOOTER_HEIGHT)
+        .clip(true)
+        .boxed()
+}
+
+fn view(viewer: &Viewer) -> Element<'_, Message> {
+    let main = Column::with_children([map_canvas(viewer), footer(&viewer.hover)])
+        .width(Length::Fill)
+        .height(Length::Fill);
+    Row::with_children([sidebar(viewer), main.boxed()])
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .boxed()
+}
+
+pub fn run(app: MapViewerApp) -> iced::Result {
+    let app = Cell::new(Some(app));
+    iced::application(
+        move || Viewer::new(app.take().expect("boot runs once")),
+        update,
+        view,
+    )
+    .window(window_settings(WINDOW_SIZE, None))
+    .title(|viewer: &Viewer| viewer.title.clone())
+    .subscription(subscription)
+    .theme(|viewer: &Viewer| viewer.theme.clone())
+    .run()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use gpui::{TestAppContext, VisualTestContext};
-    use std::{
-        hash::{Hash as _, Hasher as _},
-        time::Duration,
-    };
+    use iced::clipboard::Content;
+    use iced_test::futures::futures::StreamExt as _;
+    use iced_test::runtime::{Action, clipboard, task};
+    use math::FixedT;
+    use std::task::{Context, Poll, Waker};
+    use test_utils::{doom1_wad_path, load_map};
+    use wad::WadData;
 
-    #[gpui::test]
-    #[ignore = "manual optimized viewer profiling workload"]
-    fn profile_bsp(cx: &mut TestAppContext) {
-        cx.update(|cx| ui_common::init("BSP profile", cx));
-        let args = crate::Args {
-            iwad: test_utils::doom1_wad_path().display().to_string(),
-            pwad: Vec::new(),
-            map: "E1M1".into(),
-            command: None,
+    use super::*;
+    use crate::viewer::{Camera3D, extract_viewer_data};
+
+    #[test]
+    fn query_result_is_copied_and_hover_text_tracks_pointer() {
+        let wad = WadData::new(&doom1_wad_path());
+        let mut level = load_map(&doom1_wad_path(), "E1M1");
+        let start = level
+            .things()
+            .iter()
+            .find(|thing| thing.kind == 1)
+            .copied()
+            .expect("E1M1 has a player 1 start");
+        let at = |coordinate: i16| FixedT::from_f32(f32::from(coordinate));
+        let sector = level
+            .point_in_subsector(at(start.x), at(start.y))
+            .sector
+            .num;
+        let sector = usize::try_from(sector).expect("sector numbers are non-negative");
+        let data = extract_viewer_data("E1M1", &level, &wad);
+        let (mut viewer, _) = Viewer::new(MapViewerApp::new(data, None, None, Camera3D::default()));
+        let _ = update(&mut viewer, Message::Resized(Size::new(160., 120.)));
+        let in_sector = |app: &MapViewerApp| {
+            app.selection_key()
+                .is_some_and(|subsector| app.data.subsectors[subsector].sector_id == sector)
         };
-        let wad = wad::WadData::new(&test_utils::doom1_wad_path());
-        let mut level = crate::load_map(&args, &wad);
-        let camera = crate::player_spawn_camera(&mut level);
-        let data = crate::viewer::extract_viewer_data("E1M1", &level, &wad);
-        let renderer = crate::viewer::Renderer3D::new(&wad, Render3DMode::Textured, 640, 480);
-        let mut app = MapViewerApp::new(data, Some(level), Some(renderer), camera);
-        if std::env::var_os("BSP_PROFILE_NO_LAYERS").is_some() {
-            for layer in Layer::ALL {
-                if app.layer_enabled(layer) {
-                    app.control(Control::Layer(layer));
-                }
-            }
-        }
-        let root = cx.open_window(
-            size(
-                px(640. + SIDEBAR_WIDTH),
-                px(480. + FOOTER_HEIGHT + TITLEBAR_HEIGHT),
-            ),
-            |_, cx| {
-                let mut viewer = Viewer::new(app, cx.focus_handle(), cx.window_appearance(), cx);
-                viewer.help_expanded = false;
-                viewer
-            },
+        let point = (0_u16..120)
+            .step_by(2)
+            .flat_map(|y| {
+                (0_u16..160)
+                    .step_by(2)
+                    .map(move |x| Point::new(f32::from(x), f32::from(y)))
+            })
+            .find(|point| {
+                viewer.app.pointer_move(Some(Vec2::new(point.x, point.y)));
+                in_sector(&viewer.app)
+            })
+            .expect("a canvas point hovers the player start sector");
+        viewer.app.pointer_move(None);
+
+        let hovered = format!("  Sector: {sector}  ");
+        let selected = format!("\nSector: {sector}\n");
+        let _ = update(&mut viewer, Message::Pointer(Pointer::Exited));
+        assert!(viewer.hover.is_empty(), "{}", viewer.hover);
+        let _ = update(&mut viewer, Message::Pointer(Pointer::Hovered(point)));
+        assert!(viewer.hover.contains(&hovered), "{}", viewer.hover);
+        assert!(viewer.selection.contains(&selected), "{}", viewer.selection);
+
+        let _ = update(&mut viewer, Message::Modifiers(Modifiers::COMMAND));
+        let _ = update(
+            &mut viewer,
+            Message::Pointer(Pointer::Pressed(MouseButton::Primary)),
         );
-        let mut visual = VisualTestContext::from_window(root.into(), cx);
-        visual.run_until_parked();
-        visual.update(|window, _| window.activate_window());
-        visual.run_until_parked();
-        visual.update(|window, _| assert!(window.is_window_active()));
-        for stage in ["hover", "zoom", "3d-idle", "3d-moving", "pick"] {
-            root.update(&mut visual, |viewer, _, _| {
-                if stage == "3d-idle" {
-                    viewer.app.control(Control::View3D);
-                }
-                viewer.app.key("w", stage == "3d-moving");
-            })
-            .unwrap();
-            let control_renders = root
-                .update(&mut visual, |viewer, _, cx| {
-                    viewer.controls.read(cx).renders
-                })
-                .unwrap();
-            let started = Instant::now();
-            for frame in 0_u16..200 {
-                root.update(&mut visual, |viewer, _, cx| {
-                    match stage {
-                        "hover" => {
-                            viewer
-                                .app
-                                .pointer_move(Some(Vec2::new(200. + f32::from(frame % 20), 180.)));
-                        }
-                        "zoom" => viewer.app.scroll(
-                            Vec2::new(320., 240.),
-                            if frame % 2 == 0 { 10. } else { -10. },
-                        ),
-                        "pick" => {
-                            let pos = Vec2::new(320., 240.);
-                            viewer
-                                .app
-                                .pointer_down(MouseButton::Primary, pos, false, false);
-                            let _ = viewer.app.pointer_up(MouseButton::Primary, pos);
-                        }
-                        _ => {}
-                    }
-                    viewer.last_tick = Instant::now() - Duration::from_millis(16);
-                    // Test mode draws notified windows while flushing effects.
-                    cx.notify();
-                })
-                .unwrap();
-            }
-            println!("BSP_PROFILE: {stage}: {:?}", started.elapsed());
-            root.update(&mut visual, |viewer, _, cx| {
-                if stage == "3d-idle" || stage == "3d-moving" {
-                    assert!(
-                        viewer.controls.read(cx).renders <= control_renders + 1,
-                        "camera redraws must reuse the controls"
-                    );
-                }
-                let mut hash = std::collections::hash_map::DefaultHasher::new();
-                viewer
-                    .image
-                    .as_ref()
-                    .unwrap()
-                    .as_bytes(0)
-                    .unwrap()
-                    .hash(&mut hash);
-                println!("BSP_IMAGE: {stage}: {:x}", hash.finish());
-            })
-            .unwrap();
-        }
-        let renders = root
-            .update(&mut visual, |viewer, _, cx| {
-                viewer.controls.read(cx).renders
-            })
-            .unwrap();
-        visual.simulate_resize(size(px(1000.), px(800.)));
-        visual.run_until_parked();
-        root.update(&mut visual, |viewer, window, cx| {
-            assert!(
-                viewer.controls.read(cx).renders > renders,
-                "resize must relayout controls"
-            );
-            viewer.dark_theme = "gruvbox-dark".into();
-            viewer.light_theme = "gruvbox-light".into();
-            viewer.apply_theme(window, cx);
-        })
-        .unwrap();
-        root.update(&mut visual, |viewer, _, cx| {
-            assert!(
-                viewer.controls.read(cx).renders > renders + 1,
-                "theme must invalidate controls"
-            );
-        })
-        .unwrap();
+        let copy = update(
+            &mut viewer,
+            Message::Pointer(Pointer::Released(MouseButton::Primary)),
+        );
+        let mut actions = task::into_stream(copy).expect("the query starts a clipboard task");
+        let Poll::Ready(Some(Action::Clipboard(clipboard::Action::Write {
+            content: Content::Text(text),
+            ..
+        }))) = actions.poll_next_unpin(&mut Context::from_waker(Waker::noop()))
+        else {
+            panic!("the first action writes text to the clipboard");
+        };
+        assert_eq!(
+            text,
+            viewer.app.output_query(&viewer.app.query_sector(sector))
+        );
+        assert!(viewer.selection.contains(&selected), "{}", viewer.selection);
+
+        let _ = update(&mut viewer, Message::Pointer(Pointer::Exited));
+        assert!(viewer.hover.is_empty(), "{}", viewer.hover);
     }
 }

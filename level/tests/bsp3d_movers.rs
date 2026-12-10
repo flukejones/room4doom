@@ -228,8 +228,8 @@ fn poly_uv_v_span(bsp3d: &BSP3D, gi: usize) -> f32 {
     let (start, end) = bsp3d.poly_vertex_range[gi];
     let mut lo = f32::INFINITY;
     let mut hi = f32::NEG_INFINITY;
-    for i in start..end {
-        let v = bsp3d.poly_vertex_uv[i][1];
+    for uv in &bsp3d.poly_vertex_uv[start..end] {
+        let v = uv[1];
         lo = lo.min(v);
         hi = hi.max(v);
     }

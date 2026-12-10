@@ -1,11 +1,11 @@
-//! Texture-editor composite preview (GPUI image); patch codec + composer live in [`crate::assets::texture_compose`], this adds highlight stroke and light-map.
+//! Texture-editor composite preview; patch codec + composer live in [`crate::assets::texture_compose`], this adds highlight stroke and light-map.
 
-use crate::gfx::image::UiPixels;
 use editor_core::{ImportedPatch, TextureDef};
+use iced::widget::image::Handle;
 use wad::WadData;
 use wad::types::WadPalette;
 
-use super::{MISSING_PATCH_INDEX, TRANSPARENT_INDEX, put_palette_color};
+use super::{MISSING_PATCH_INDEX, TRANSPARENT_INDEX, put_palette_color, rgba_handle};
 use crate::assets::{compose_texture_indices, patch_dims};
 
 const PATCH_HIGHLIGHT: [u8; 4] = [0xff, 0xe0, 0x40, 0xff];
@@ -13,7 +13,7 @@ const PATCH_HIGHLIGHT: [u8; 4] = [0xff, 0xe0, 0x40, 0xff];
 /// Composite a texture preview: reuses `compose_texture_indices` so preview matches canvas; missing patch → magenta, genuine transparency → clear; optionally strokes `highlight` patch bounds and applies a COLORMAP light level.
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "map and viewport coordinates deliberately use float precision; GPU and image records retain their packed widths"
+    reason = "texture and patch sizes are clamped to at most 4096 texels"
 )]
 pub fn compose_texture_highlight(
     def: &TextureDef,
@@ -22,19 +22,18 @@ pub fn compose_texture_highlight(
     palette: &WadPalette,
     highlight: Option<usize>,
     colormap: Option<&[u8]>,
-) -> UiPixels {
+) -> Handle {
     let (w, h) = (def.width.max(1) as usize, def.height.max(1) as usize);
     let pic = compose_texture_indices(def, imported, wad);
 
-    let mut buf = UiPixels::new(w as u32, h as u32);
-    let bytes = buf.make_mut_bytes();
-    // pic.data is column-major (data[x*h + y]); buf is row-major.
+    let mut bytes = vec![0; w * h * 4];
+    // pic.data is column-major (data[x*h + y]); bytes are row-major.
     let real = |i: u16| i != TRANSPARENT_INDEX && i != MISSING_PATCH_INDEX;
     for y in 0..h {
         for x in 0..w {
             let index = pic.data[x * h + y];
             let shaded = match colormap {
-                Some(cm) if real(index) => cm[index as usize & 0xff] as u16,
+                Some(cm) if real(index) => u16::from(cm[index as usize & 0xff]),
                 _ => index,
             };
             let at = (y * w + x) * 4;
@@ -57,13 +56,13 @@ pub fn compose_texture_highlight(
             }
         };
         for x in x0..x1 {
-            plot(bytes, x, y0);
-            plot(bytes, x, y1 - 1);
+            plot(&mut bytes, x, y0);
+            plot(&mut bytes, x, y1 - 1);
         }
         for y in y0..y1 {
-            plot(bytes, x0, y);
-            plot(bytes, x1 - 1, y);
+            plot(&mut bytes, x0, y);
+            plot(&mut bytes, x1 - 1, y);
         }
     }
-    buf
+    rgba_handle(w, h, bytes)
 }

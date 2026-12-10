@@ -168,14 +168,9 @@ And maybe write a book on all I've learned about writing a Doom engine.
 
 ## Building
 
-Run `just setup-vendor` (or `sh tools/setup-vendor.sh`) once after cloning, before
-using Cargo. This prepares the patched crates under the ignored `vendor/` directory.
-The editor, BSP viewer and voxel viewer use GPUI from crates.io. Cargo also
-resolves these workspace patches when building only the game.
-
 I use and develop on Linux exclusively so although I once did a Windows build I don't maintain it.
 
-- Default build: `cargo build` (uses the `display-pixels` + rodio audio path; pure-Rust)
+- Default build: `cargo build` (the `hardware` feature set: `display-wgpu` display + rodio audio)
 - SDL2 display path (Linux KMS/DRM friendly): `cargo build --no-default-features --features "display-sdl2,trig_lut"` — needs SDL2 dev packages installed.
 
 Audio uses rodio (cpal-backed), so no extra audio dev packages are required for the default build. On Linux, cpal will use ALSA / PulseAudio / PipeWire as the system provides.

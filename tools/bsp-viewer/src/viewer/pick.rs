@@ -4,7 +4,7 @@
 //! and projection as the software3d renderer, then brute-forces ray-vs-polygon
 //! over the BSP3D polygons and returns the nearest hit's sector.
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use level::BSP3D;
 
 use super::render3d::{Camera3D, FOV};
@@ -19,17 +19,10 @@ pub struct PickHit {
     pub linedef_id: Option<usize>,
 }
 
-/// Cast a ray from `cam` through the cursor (in pixels relative to the viewport
-/// of size `w`×`h`) and return the nearest polygon hit.
-pub fn pick_sector(
-    bsp3d: &BSP3D,
-    cam: &Camera3D,
-    cursor_x: f32,
-    cursor_y: f32,
-    w: usize,
-    h: usize,
-) -> Option<PickHit> {
-    let (origin, dir) = ray_from_cursor(cam, cursor_x, cursor_y, w, h);
+/// Cast a ray from `cam` through `cursor`, in the same units as `viewport`, and
+/// return the nearest polygon hit.
+pub fn pick_sector(bsp3d: &BSP3D, cam: &Camera3D, cursor: Vec2, viewport: Vec2) -> Option<PickHit> {
+    let (origin, dir) = ray_from_cursor(cam, cursor, viewport);
     let mut best: Option<(f32, usize, Option<usize>)> = None;
     for (gi, poly) in bsp3d.polygons.iter().enumerate() {
         let indices = bsp3d.poly_vert_indices(gi);
@@ -54,17 +47,17 @@ pub fn pick_sector(
 /// Build the world-space ray for a cursor position. The basis matches
 /// software3d's `update_view_matrix` (forward from yaw/pitch, world up = Z),
 /// so the pick ray agrees with the rendered image.
-fn ray_from_cursor(cam: &Camera3D, px: f32, py: f32, w: usize, h: usize) -> (Vec3, Vec3) {
+fn ray_from_cursor(cam: &Camera3D, cursor: Vec2, viewport: Vec2) -> (Vec3, Vec3) {
     let forward = cam.forward();
     let right = forward.cross(Vec3::Z).normalize();
     let up = right.cross(forward).normalize();
 
-    let (hfov, vfov, _) = render_common::og_projection(FOV, w as f32, h as f32);
+    let (hfov, vfov, _) = render_common::og_projection(FOV, viewport.x, viewport.y);
     let tan_half_h = (hfov * 0.5).tan();
     let tan_half_v = (vfov * 0.5).tan();
 
-    let ndc_x = 2.0 * px / w as f32 - 1.0;
-    let ndc_y = 1.0 - 2.0 * py / h as f32;
+    let ndc_x = 2.0 * cursor.x / viewport.x - 1.0;
+    let ndc_y = 1.0 - 2.0 * cursor.y / viewport.y;
 
     let dir = (forward + right * (ndc_x * tan_half_h) + up * (ndc_y * tan_half_v)).normalize();
     (cam.pos, dir)

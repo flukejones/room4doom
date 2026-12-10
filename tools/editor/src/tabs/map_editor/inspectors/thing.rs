@@ -1,71 +1,51 @@
-//! Thing placement and selection drafts.
+//! The thing inspector: type, angle and options for the selection or the placement template.
 
-use super::{InspectorField, MapInspector};
-use crate::components::forms::heading;
-use crate::components::types::{ThingOptions, ThingTouched};
-use crate::tabs::map_editor::MapCommand;
-use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*};
-use std::rc::Rc;
+use editor_core::ThingFlags;
+use iced::Length;
+use iced::widget::Widget as _;
+use ui_common::widgets::{checkbox, pick_list};
+use ui_common::{Element, form};
 
-#[derive(Default, Clone)]
-pub(crate) struct ThingInspectorData {
-    pub(crate) active: bool,
-    pub(crate) types: Rc<[(i32, SharedString)]>,
-    pub(crate) kind: Option<i32>,
-    pub(crate) angle: String,
-    pub(crate) options: ThingOptions,
-    pub(crate) touched: ThingTouched,
-}
+use super::actions::{fold_common, things};
+use super::{Choice, FieldKey, Message, Owner, input};
+use crate::tabs::map_editor::MapTab;
 
-impl MapInspector {
-    pub(super) fn thing_inspector(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let c = &self.data.thing;
-        let mut panel = div().flex().flex_col().gap_2().child(heading("Thing"));
-        panel = panel
-            .child(self.forms.typed_select_field(
-                "thing-type",
-                "Type",
-                c.types.clone(),
-                c.kind.as_ref(),
-                cx.listener(|this, kind: &i32, _, cx| {
-                    this.data.thing.kind = Some(*kind);
-                    this.data.thing.touched.r#type = true;
-                    Self::command(MapCommand::ThingApply, cx);
-                }),
-                window,
-                cx,
-            ))
-            .child(self.fields.field(
-                InspectorField::ThingAngle,
-                "Angle",
-                &c.angle,
-                &self.forms,
-                window,
-                cx,
-            ));
-        macro_rules! option {
-            ($name:ident,$label:literal) => {
-                panel = panel.child(self.forms.check(
-                    concat!("thing-", stringify!($name)),
-                    $label,
-                    c.options.$name,
-                    cx.listener(|this, value: &bool, _, cx| {
-                        this.data.thing.options.$name = *value;
-                        this.data.thing.touched.$name = true;
-                        Self::command(MapCommand::ThingApply, cx);
-                    }),
-                ));
-            };
-        }
-        option!(easy, "Easy");
-        option!(normal, "Normal");
-        option!(hard, "Hard");
-        option!(ambush, "Ambush");
-        option!(multi, "Multiplayer only");
-        panel.into_any_element()
-    }
+const OPTIONS: [(&str, ThingFlags); 5] = [
+    ("Easy", ThingFlags::EASY),
+    ("Normal", ThingFlags::NORMAL),
+    ("Hard", ThingFlags::HARD),
+    ("Ambush", ThingFlags::AMBUSH),
+    ("Multiplayer only", ThingFlags::MULTIPLAYER),
+];
+
+pub(super) fn view(tab: &MapTab) -> Option<Element<'_, Message>> {
+    let (owner, things) = things(&tab.editor)?;
+    let template = &tab.editor.thing_template;
+    let kind = match owner {
+        Owner::Template => Some(template.kind),
+        _ => fold_common(&things, |thing| thing.kind),
+    };
+    let option = |bit: ThingFlags| match owner {
+        Owner::Template => template.options.contains(bit),
+        _ => fold_common(&things, |thing| thing.options.contains(bit)).unwrap_or(false),
+    };
+    let types = tab.models.thing_types.as_slice();
+    let selected = kind.and_then(|kind| types.iter().find(|choice| choice.value == kind));
+    let picker = pick_list(
+        types,
+        selected,
+        |choice: &Choice| choice.label.clone(),
+        |choice: Choice| Message::ThingType(choice.value),
+    )
+    .width(Length::Fill);
+    let mut rows: Vec<Element<'_, Message>> = vec![
+        form::field("Type", picker.boxed()),
+        form::field("Angle", input(tab, &owner, FieldKey::ThingAngle)),
+    ];
+    rows.extend(OPTIONS.iter().map(|&(name, bit)| {
+        checkbox(name, option(bit))
+            .on_toggle(move |on| Message::ThingOption(bit, on))
+            .boxed()
+    }));
+    Some(form::section("Thing", rows))
 }

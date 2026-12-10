@@ -5,6 +5,7 @@ use editor_core::{LineKey, SectorKey, ThingKey, VertKey};
 use crate::boundary::{FlatSlot, SelectMode};
 use crate::level_editor::state::SelItem;
 use crate::render::frame3d::Vert3D;
+use crate::render::paged::PagedVec;
 
 /// Ray-triangle parallel/edge-on epsilon.
 const RAY_EPS: f32 = 1e-6;
@@ -102,11 +103,15 @@ pub(crate) fn ray_hits_tri(
     (t > RAY_EPS).then_some(t)
 }
 
-pub(crate) fn pick_mesh(mesh: &[Vert3D], origin: [f32; 3], dir: [f32; 3]) -> Option<MeshHit> {
+pub(crate) fn pick_mesh(
+    mesh: &PagedVec<Vert3D>,
+    origin: [f32; 3],
+    dir: [f32; 3],
+) -> Option<MeshHit> {
     let mut best: Option<MeshHit> = None;
     let mut i = 0;
     while i + 3 <= mesh.len() {
-        let (a, b, c) = (mesh[i].pos, mesh[i + 1].pos, mesh[i + 2].pos);
+        let (a, b, c) = (mesh.get(i).pos, mesh.get(i + 1).pos, mesh.get(i + 2).pos);
         if let Some(t) = ray_hits_tri(origin, dir, a, b, c)
             && best.as_ref().is_none_or(|h| t < h.t)
         {
@@ -225,7 +230,8 @@ mod tests {
         let origin = [at[0], at[1], 1.0e5];
         let hit = pick_mesh(&mesh, origin, [0.0, 0.0, -1.0]).expect("ray hits the floor");
         assert_eq!(
-            mesh[hit.tri].surface, SURFACE_FLOOR,
+            mesh.get(hit.tri).surface,
+            SURFACE_FLOOR,
             "from above, the camera-facing surface is the floor (ceiling culled)"
         );
         assert!(
@@ -257,7 +263,8 @@ mod tests {
         let origin = [at[0], at[1], floor_h - 16.0];
         let hit = pick_mesh(&mesh, origin, [0.0, 0.0, 1.0]).expect("ray hits the ceiling");
         assert_eq!(
-            mesh[hit.tri].surface, SURFACE_CEIL,
+            mesh.get(hit.tri).surface,
+            SURFACE_CEIL,
             "the floor's back face is culled; the ceiling is the front-facing hit"
         );
     }

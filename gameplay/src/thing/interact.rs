@@ -515,8 +515,8 @@ impl MapObject {
                 }
                 SpriteNum::BPAK => {
                     if !player.status.backpack {
-                        for i in 0..AmmoType::NumAmmo as usize {
-                            player.status.maxammo[i] *= 2;
+                        for max in &mut player.status.maxammo {
+                            *max *= 2;
                         }
                         player.status.backpack = true;
                     }

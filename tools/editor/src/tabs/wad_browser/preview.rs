@@ -1,63 +1,119 @@
-//! Native image and vector previews. No SVG or controller representation is needed.
+//! Lump and map previews.
 
-use crate::gfx::image::UiImage;
-use std::sync::Arc;
+use std::cell::Cell;
+use std::rc::Rc;
 
 use editor_core::{EditorMap, import_wad_map};
-use gpui::{
-    AnyElement, Context, ObjectFit, PathBuilder, RenderImage, Window, canvas, div, img, point,
-    prelude::*, px,
-};
+use iced::widget::canvas::{self, Cache, Canvas, Geometry, Path, Stroke};
+use iced::widget::image::{FilterMethod, Handle};
+use iced::widget::{Column, Widget as _, image, scrollable, space};
+use iced::{ContentFit, Length, Point, Rectangle, Renderer, Theme, mouse};
+use ui_common::Element;
+use ui_common::appearance::CanvasColors;
+use ui_common::metrics::GAP;
+use ui_common::widgets::{label, primary_button, scrollbar};
 
-use super::WadBrowser;
+use super::{Message, WadTab};
+
+#[derive(Default)]
+pub(super) enum Content {
+    #[default]
+    Empty,
+    Text(String),
+    Image(Handle),
+    Wireframe(Rc<Wireframe>),
+}
 
 #[derive(Default)]
 pub(super) struct Preview {
-    pub title: String,
-    pub text: String,
-    pub wireframe: Option<Arc<Wireframe>>,
-    image: Option<Arc<RenderImage>>,
-    retired: Vec<Arc<RenderImage>>,
+    pub(super) title: String,
+    pub(super) content: Content,
 }
 
-impl Preview {
-    pub(super) fn clear(&mut self) {
-        self.title.clear();
-        self.text.clear();
-        self.wireframe = None;
-        if let Some(image) = self.image.take() {
-            self.retired.push(image);
-        }
-    }
-
-    pub(super) fn set_image(&mut self, source: &UiImage) {
-        let mut pixels = source.as_bytes().to_vec();
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
-        if let Some(image) = image::RgbaImage::from_raw(source.width(), source.height(), pixels) {
-            self.image = Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])));
-        }
-    }
-
-    pub(super) fn retire_images(&mut self, window: &mut Window) {
-        for image in self.retired.drain(..) {
-            if let Err(error) = window.drop_image(image) {
-                log::error!("WAD preview eviction failed: {error}");
-            }
-        }
-    }
-}
-
-/// Independent line segments in display coordinates, grouped by canvas colour role.
+/// Independent line segments in display coordinates, grouped one-sided, two-sided, special.
 pub(super) struct Wireframe {
     lines: [Vec<[f32; 4]>; 3],
     origin: [f32; 2],
     size: [f32; 2],
+    /// Tessellated strokes, redrawn when the canvas size or the line colours change.
+    strokes: Cache,
+    /// The line colours `strokes` holds.
+    drawn: Cell<Option<[[u8; 4]; 3]>>,
+}
+
+/// Draws a wireframe scaled to fit and centred, in the theme's line colours.
+struct WireframeView<'a> {
+    wireframe: &'a Wireframe,
+}
+
+impl Preview {
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+impl WadTab {
+    pub(super) fn map_wireframe(&mut self, wad: usize, name: &str) -> Option<Rc<Wireframe>> {
+        let key = (wad, name.to_owned());
+        if let Some(wireframe) = self.wireframes.get(&key) {
+            return Some(Rc::clone(wireframe));
+        }
+        let loaded = self.wads.get(wad)?;
+        match import_wad_map(&loaded.wad, name) {
+            Ok(map) => {
+                let wireframe = Wireframe::from_map(&map);
+                self.wireframes.insert(key, Rc::clone(&wireframe));
+                Some(wireframe)
+            }
+            Err(error) => {
+                log::error!("Preview {name}: {error}");
+                None
+            }
+        }
+    }
+
+    pub(super) fn preview_view(&self) -> Element<'_, Message> {
+        let mut rows: Vec<Element<'_, Message>> = Vec::with_capacity(3);
+        if !self.preview.title.is_empty() {
+            rows.push(label(self.preview.title.as_str()).boxed());
+        }
+        if self.selected_map.is_some() {
+            rows.push(
+                primary_button("Edit Map")
+                    .on_press(Message::EditMap)
+                    .boxed(),
+            );
+        }
+        rows.push(match &self.preview.content {
+            Content::Empty => space().boxed(),
+            Content::Text(text) => scrollable(label(text.as_str()))
+                .direction(scrollbar())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .boxed(),
+            Content::Image(handle) => image(handle.clone())
+                .content_fit(ContentFit::Contain)
+                .filter_method(FilterMethod::Nearest)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .boxed(),
+            Content::Wireframe(wireframe) => Canvas::new(WireframeView {
+                wireframe,
+            })
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed(),
+        });
+        Column::with_children(rows)
+            .spacing(GAP)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed()
+    }
 }
 
 impl Wireframe {
-    pub(super) fn from_map(map: &EditorMap) -> Arc<Self> {
+    pub(super) fn from_map(map: &EditorMap) -> Rc<Self> {
         let mut lines = [Vec::new(), Vec::new(), Vec::new()];
         let mut min = [f32::INFINITY; 2];
         let mut max = [f32::NEG_INFINITY; 2];
@@ -78,97 +134,77 @@ impl Wireframe {
                 max[1] = max[1].max(-vertex.y);
             }
         }
-        if !min[0].is_finite() {
-            return Arc::new(Self {
-                lines,
-                origin: [0.; 2],
-                size: [1.; 2],
-            });
-        }
-        let width = (max[0] - min[0]).max(1.);
-        let height = (max[1] - min[1]).max(1.);
-        let pad = width.max(height) * 0.04;
-        Arc::new(Self {
+        let (origin, size) = if min[0].is_finite() {
+            let width = (max[0] - min[0]).max(1.);
+            let height = (max[1] - min[1]).max(1.);
+            let pad = width.max(height) * 0.04;
+            (
+                [min[0] - pad, min[1] - pad],
+                [width + 2. * pad, height + 2. * pad],
+            )
+        } else {
+            ([0.; 2], [1.; 2])
+        };
+        Rc::new(Self {
             lines,
-            origin: [min[0] - pad, min[1] - pad],
-            size: [width + 2. * pad, height + 2. * pad],
+            origin,
+            size,
+            strokes: Cache::new(),
+            drawn: Cell::new(None),
         })
     }
 }
 
-impl WadBrowser {
-    pub(super) fn map_wireframe(&mut self, wad: usize, name: &str) -> Option<Arc<Wireframe>> {
-        let key = (wad, name.to_owned());
-        if let Some(wireframe) = self.wireframes.get(&key) {
-            return Some(wireframe.clone());
-        }
-        let loaded = self.wads.get(wad)?;
-        match import_wad_map(&loaded.wad, name) {
-            Ok(map) => {
-                let wireframe = Wireframe::from_map(&map);
-                self.wireframes.insert(key, wireframe.clone());
-                Some(wireframe)
-            }
-            Err(error) => {
-                log::error!("Preview {name}: {error}");
-                None
-            }
-        }
-    }
+impl canvas::Program<Message, Theme, Renderer> for WireframeView<'_> {
+    type State = ();
 
-    pub(super) fn render_preview(&self, _: &Context<Self>) -> AnyElement {
-        if let Some(wireframe) = self.preview.wireframe.clone() {
-            let style = self.shared.borrow().map_editor.style;
-            let colours = [style.one_sided, style.two_sided, style.special].map(ui_common::color);
-            return canvas(
-                |_, _, _| {},
-                move |bounds, _, window, _| {
-                    let scale = (f32::from(bounds.size.width) / wireframe.size[0])
-                        .min(f32::from(bounds.size.height) / wireframe.size[1]);
-                    let origin = bounds.origin
-                        + point(
-                            (bounds.size.width - px(wireframe.size[0] * scale)) * 0.5,
-                            (bounds.size.height - px(wireframe.size[1] * scale)) * 0.5,
-                        );
-                    for (segments, colour) in wireframe.lines.iter().zip(colours) {
-                        let mut path = PathBuilder::stroke(px(1.));
-                        for [x1, y1, x2, y2] in segments {
-                            path.move_to(
-                                origin
-                                    + point(
-                                        px((x1 - wireframe.origin[0]) * scale),
-                                        px((y1 - wireframe.origin[1]) * scale),
-                                    ),
-                            );
-                            path.line_to(
-                                origin
-                                    + point(
-                                        px((x2 - wireframe.origin[0]) * scale),
-                                        px((y2 - wireframe.origin[1]) * scale),
-                                    ),
-                            );
-                        }
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, colour);
-                        }
-                    }
-                },
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _: mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let Wireframe {
+            lines,
+            origin,
+            size,
+            strokes,
+            drawn,
+        } = self.wireframe;
+        let canvas = CanvasColors::from_theme(theme);
+        let colours = [canvas.one_sided, canvas.two_sided, canvas.special];
+        if drawn.replace(Some(colours)) != Some(colours) {
+            strokes.clear();
+        }
+        let scale = (bounds.width / size[0]).min(bounds.height / size[1]);
+        let offset = [
+            (bounds.width - size[0] * scale) * 0.5,
+            (bounds.height - size[1] * scale) * 0.5,
+        ];
+        let place = |x: f32, y: f32| {
+            Point::new(
+                offset[0] + (x - origin[0]) * scale,
+                offset[1] + (y - origin[1]) * scale,
             )
-            .size_full()
-            .into_any_element();
-        }
-        if let Some(image) = &self.preview.image {
-            return img(image.clone())
-                .size_full()
-                .object_fit(ObjectFit::Contain)
-                .into_any_element();
-        }
-        div()
-            .id("wad-preview-text")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(self.preview.text.clone())
-            .into_any_element()
+        };
+        let geometry = strokes.draw(renderer, bounds.size(), |frame| {
+            for (group, colour) in lines.iter().zip(colours) {
+                let path = Path::new(|builder| {
+                    for &[x0, y0, x1, y1] in group {
+                        builder.move_to(place(x0, y0));
+                        builder.line_to(place(x1, y1));
+                    }
+                });
+                frame.stroke(
+                    &path,
+                    Stroke::default()
+                        .with_color(CanvasColors::color(colour))
+                        .with_width(1.),
+                );
+            }
+        });
+        vec![geometry]
     }
 }

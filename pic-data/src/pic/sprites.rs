@@ -110,8 +110,8 @@ pub fn init_spritedefs(names: &[&str], patches: &[SpritePic]) -> Vec<SpriteDef> 
                 break;
             }
             if rot == 1 {
-                for rotation in 0..8 {
-                    if sprite_tmp[frame as usize].lump[rotation] == -1 {
+                for &lump in &sprite_tmp[frame as usize].lump {
+                    if lump == -1 {
                         error!(
                             "init_sprites: Sprite {} frame {} is missing rotations",
                             names[index],

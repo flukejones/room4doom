@@ -1,45 +1,60 @@
 //! New map naming and creation.
 
-use super::DialogsView;
-use gpui::{AnyElement, Context, Window, div, prelude::*};
+use iced::widget::{self, Column, Widget as _};
+use ui_common::draft::Draft;
+use ui_common::metrics::GAP;
+use ui_common::widgets::{primary_button, text_field};
+use ui_common::{Element, form};
 
-#[derive(Clone)]
+use super::{Control, Message as DialogMessage};
+use crate::app::commands::AppCommand;
+
+pub(super) const NAME: widget::Id = widget::Id::new("dialog-new-map-name");
+const INITIAL_NAME: &str = "MAP01";
+
+#[derive(Clone, Debug)]
+pub(crate) enum Message {
+    Name(String),
+    Create,
+}
+
 pub(crate) struct NewMapDraft {
-    pub(crate) name: String,
+    pub(crate) name: Draft,
+}
+
+impl From<Message> for DialogMessage {
+    fn from(message: Message) -> Self {
+        Self::Control(Control::NewMap(message))
+    }
 }
 
 impl Default for NewMapDraft {
     fn default() -> Self {
         Self {
-            name: "MAP01".into(),
+            name: Draft::new(INITIAL_NAME.to_owned()),
         }
     }
 }
 
-impl DialogsView {
-    pub(super) fn new_map(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let input = self.forms.action_field(
-            "new-map-name",
-            "Name",
-            &self.drafts.new_map.name,
-            cx.listener(|this, value: &String, _, cx| {
-                this.drafts.new_map.name = value.clone();
-                cx.notify();
-            }),
-            cx.listener(|this, _, _, cx| this.create_map(cx)),
-            window,
-            cx,
-        );
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(input)
-            .child(self.forms.button(
-                "create-map",
-                "Create map",
-                cx.listener(|this, _, _, cx| this.create_map(cx)),
-            ))
-            .into_any_element()
+pub(super) fn update(draft: &mut NewMapDraft, message: Message) -> Option<AppCommand> {
+    match message {
+        Message::Name(text) => {
+            draft.name.edit(text);
+            None
+        }
+        Message::Create => Some(AppCommand::NewMap(draft.name.text().to_owned())),
     }
+}
+
+pub(super) fn view(draft: &NewMapDraft) -> Element<'_, DialogMessage> {
+    let name = text_field(NAME, "", draft.name.text())
+        .on_input(|text| DialogMessage::from(Message::Name(text)))
+        .on_submit(DialogMessage::from(Message::Create));
+    let create = primary_button("Create map").on_press(DialogMessage::from(Message::Create));
+    Column::with_children([
+        form::field("Name", name.boxed()),
+        form::actions([create.boxed()]),
+    ])
+    .spacing(GAP)
+    .boxed()
 }

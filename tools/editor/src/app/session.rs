@@ -1,10 +1,9 @@
-//! Application domain session: open resources, documents, workers and renderer caches.
+//! Application domain session: open project, WAD set, assets and job state.
 
-use async_channel::{Receiver, Sender};
 use std::path::PathBuf;
 use std::process::Child;
 
-use editor_core::{NodesFormat, Project};
+use editor_core::{EditorMap, NodesFormat, Project};
 use wad::WadData;
 use wad::types::GameMode;
 
@@ -12,19 +11,9 @@ use crate::assets::{EditorAssets, MissingResource};
 use crate::defaults::{DEFAULT_THINGS, ThingType, thing_palette};
 use crate::gfx;
 
-use crate::app::jobs::JobOutcome;
-use crate::app::preferences::EditorPreferences;
+use crate::app::preferences::{self, EditorPreferences, Look, SectorGradient};
 use crate::app::project::path_basename;
-use crate::bsp_anim::{BspAnim, DEFAULT_INTERVAL_MS};
 use crate::gfx::GfxCache;
-use crate::level_editor::LevelEditorState;
-pub use crate::level_editor::state::Damage;
-use crate::level_editor::state::MapClipboard;
-use crate::render::cache::MapRender;
-pub use crate::render::input::SelItem;
-use crate::render::sprites::ThingSpriteCache;
-use crate::render::wgpu::WgpuContext;
-use crate::undo::UndoStack;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SessionIdentity {
@@ -32,10 +21,8 @@ pub(crate) struct SessionIdentity {
     resources: u64,
 }
 
-/// Editing state owned on the GPUI foreground thread.
-pub(crate) struct EditorSession {
-    pub(crate) map_editor: LevelEditorState,
-    pub(crate) map_render: MapRender,
+/// Editing state owned on the UI thread.
+pub(crate) struct Session {
     /// Resource replacement identity; changes even when a project reloads from the same path.
     pub(crate) resource_generation: u64,
     /// Identity of the open map lifetime, even when its name and arena keys repeat.
@@ -52,51 +39,23 @@ pub(crate) struct EditorSession {
     pub(crate) assets_dirty: bool,
     /// Thumbnail cache over `assets`.
     pub(crate) gfx: Option<GfxCache>,
+    /// Applied preferences only; Preferences previews through `preview`.
     pub(crate) prefs: EditorPreferences,
+    /// Where `prefs` saves; `None` keeps them in memory only.
+    pub(crate) prefs_file: Option<PathBuf>,
+    /// The appearance Preferences shows before Apply, over the applied one.
+    pub(crate) preview: Option<Look>,
     /// Play-test process; reaped before next launch.
     pub(crate) launched: Option<Child>,
     pub(crate) project: Option<Project>,
-    /// Lazily populated per distinct thing kind.
-    pub(crate) thing_sprites: Option<ThingSpriteCache>,
-    /// Cumulative pinch scale at last update; divide into new value for step delta.
-    pub(crate) pinch_scale: f32,
-    /// Worker outcomes awaited by the GPUI foreground task.
-    pub(crate) job_tx: Sender<JobOutcome>,
-    pub(crate) job_rx: Receiver<JobOutcome>,
     pub(crate) job_busy: bool,
-    pub(crate) bsp_anim: Option<BspAnim>,
-    pub(crate) anim_interval_ms: u64,
-    pub(crate) anim_keep_all: bool,
-    /// Dedicated canvas device/queue; shared native textures are presented by GPUI.
-    pub(crate) wgpu: WgpuContext,
     /// Map resources missing from the loaded WAD set. Drives resources panel + magenta render.
     pub(crate) missing_resources: Vec<MissingResource>,
 }
 
-impl EditorSession {
-    pub(crate) fn refresh_missing_resources(&mut self) {
-        self.missing_resources = match (&self.assets, &self.map_editor.map, &self.wad_data) {
-            (Some(assets), Some(map), Some(wad)) => assets.missing_resources(map, wad),
-            _ => Vec::new(),
-        };
-    }
-
-    pub(crate) fn identity(&self) -> SessionIdentity {
-        SessionIdentity {
-            document: self.document_generation,
-            resources: self.resource_generation,
-        }
-    }
-
-    pub(crate) fn new(
-        app: LevelEditorState,
-        iwad: Option<PathBuf>,
-        prefs: EditorPreferences,
-    ) -> Self {
-        let (job_tx, job_rx) = async_channel::unbounded();
+impl Session {
+    pub(crate) fn new(iwad: Option<PathBuf>, prefs: EditorPreferences) -> Self {
         Self {
-            map_editor: app,
-            map_render: MapRender::default(),
             resource_generation: 0,
             document_generation: 0,
             wad_maps: Vec::new(),
@@ -107,32 +66,54 @@ impl EditorSession {
             assets_dirty: false,
             gfx: None,
             prefs,
+            prefs_file: None,
+            preview: None,
             launched: None,
             project: None,
-            thing_sprites: None,
-            pinch_scale: 1.0,
-            job_tx,
-            job_rx,
             job_busy: false,
-            bsp_anim: None,
-            anim_interval_ms: DEFAULT_INTERVAL_MS,
-            anim_keep_all: true,
-            wgpu: WgpuContext::default(),
             missing_resources: Vec::new(),
         }
     }
 
-    /// Replace map-scoped domain and renderer state; native views observe the document generation.
+    pub(crate) fn save_prefs(&self) {
+        let Some(path) = &self.prefs_file else {
+            return;
+        };
+        if let Err(e) = preferences::save_prefs(path, &self.prefs) {
+            log::warn!("saving prefs to {}: {e}", path.display());
+        }
+    }
+
+    pub(crate) fn look(&self) -> Look {
+        self.preview.clone().unwrap_or_else(|| self.prefs.look())
+    }
+
+    pub(crate) fn sector_gradient(&self) -> SectorGradient {
+        self.preview
+            .as_ref()
+            .map_or(self.prefs.sector_gradient, |look| look.sector_gradient)
+    }
+
+    pub(crate) fn missing_resources(&self, map: Option<&EditorMap>) -> Vec<MissingResource> {
+        match (&self.assets, map, &self.wad_data) {
+            (Some(assets), Some(map), Some(wad)) => assets.missing_resources(map, wad),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(crate) fn identity(&self) -> SessionIdentity {
+        SessionIdentity {
+            document: self.document_generation,
+            resources: self.resource_generation,
+        }
+    }
+
+    /// Start a new document lifetime; the map tab resets its own document state alongside.
     pub(crate) fn reset_map(&mut self) {
         self.document_generation = self
             .document_generation
             .checked_add(1)
             .expect("document generation exhausted");
-        self.map_editor.undo = UndoStack::new();
-        self.map_editor.clipboard = MapClipboard::default();
-        self.map_render = MapRender::default();
-        self.bsp_anim = None;
-        self.wgpu.clear_map();
         self.missing_resources.clear();
     }
 
@@ -174,7 +155,6 @@ impl EditorSession {
         paths.extend(self.pwads.iter().cloned());
         let wad = self.wad_data.as_ref().expect("ensured above");
         self.assets = Some(EditorAssets::load(&paths, wad, self.project.as_ref()));
-        self.refresh_missing_resources();
         true
     }
 
@@ -190,7 +170,7 @@ impl EditorSession {
         true
     }
 
-    /// Drop WAD/asset/thumbnail/sprite caches; rebuild on next `ensure_*`.
+    /// Drop WAD/asset/thumbnail caches; rebuild on next `ensure_*`.
     pub(crate) fn invalidate_wad_caches(&mut self) {
         self.resource_generation = self
             .resource_generation
@@ -200,7 +180,6 @@ impl EditorSession {
         self.assets = None;
         self.assets_dirty = false;
         self.gfx = None;
-        self.thing_sprites = None;
     }
 
     pub(crate) fn set_iwad(&mut self, path: PathBuf) {
@@ -278,13 +257,9 @@ mod tests {
 
     use super::*;
 
-    fn state_with(prefs: EditorPreferences) -> EditorSession {
-        EditorSession::new(LevelEditorState::new(), None, prefs)
-    }
-
     fn project_with(settings: ProjectPreferences) -> Project {
         Project {
-            dir: Some(PathBuf::from("/tmp/proj")),
+            dir: Some(PathBuf::from("project")),
             wadfile: PathBuf::new(),
             bsp_program: String::new(),
             bsp_host: String::new(),
@@ -306,7 +281,7 @@ mod tests {
             nodes_format: NodesFormat::Classic,
             ..EditorPreferences::default()
         };
-        let state = state_with(prefs);
+        let state = Session::new(None, prefs);
         assert_eq!(state.effective_launch_type(), 11);
         assert_eq!(state.effective_nodes_format(), NodesFormat::Classic);
     }
@@ -318,7 +293,7 @@ mod tests {
             nodes_format: NodesFormat::Classic,
             ..EditorPreferences::default()
         };
-        let mut state = state_with(prefs);
+        let mut state = Session::new(None, prefs);
         state.project = Some(project_with(ProjectPreferences {
             nodes_format: NodesFormat::Both,
             launch_type: 1,

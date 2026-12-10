@@ -12,6 +12,7 @@ use crate::boundary::{FlatSlot, Tool};
 use crate::level_editor::draw::default_sector;
 use crate::level_editor::state::{Damage, SelItem};
 use crate::render::frame3d::{NO_VERT, SURFACE_FLOOR, Vert3D};
+use crate::render::paged::PagedVec;
 use crate::undo::EditAction;
 
 /// Above any map ceiling.
@@ -92,7 +93,6 @@ impl LevelEditorState {
         let prev_selection = !self.selection.is_empty();
         if let Some(sector) = self.sector_under(world) {
             self.current_sector = Some(sector);
-            self.sampled_sector = Some(sector);
         } else {
             self.current_sector = None;
             self.selection.clear();
@@ -118,7 +118,7 @@ impl LevelEditorState {
         self.set_sector(key, sector)
     }
 
-    /// Write `sector` at `key`; no undo record (composites/sessions snapshot once).
+    /// Write `sector` at `key` with no undo record; a composite records once, and a live editor's `begin_run` makes the write part of its run.
     pub fn set_sector(&mut self, key: SectorKey, sector: Sector) -> Damage {
         let Some(map) = &mut self.map else {
             return Damage::None;
@@ -130,7 +130,7 @@ impl LevelEditorState {
             return Damage::None;
         }
         let floor_changed = old.floor_height != sector.floor_height;
-        self.dirty = true;
+        self.undo.mark_dirty();
         map.sectors[key] = sector;
         if floor_changed {
             self.rederive_thing_z_in_sector(key);
@@ -172,7 +172,7 @@ impl LevelEditorState {
         let mut min = [f32::INFINITY; 3];
         let mut max = [f32::NEG_INFINITY; 3];
         let mut found = false;
-        for v in &self.surface_mesh {
+        for v in self.surface_mesh.iter() {
             if v.sector != slot || v.vert == NO_VERT {
                 continue;
             }
@@ -188,7 +188,7 @@ impl LevelEditorState {
     pub fn new_sector(&mut self, sector: Sector) -> Option<SectorKey> {
         let map = self.map.as_mut()?;
         self.undo.record(EditAction::EditSector, map);
-        self.dirty = true;
+        self.undo.mark_dirty();
         let key = map.sectors.insert(sector);
         self.current_sector = Some(key);
         Some(key)
@@ -241,7 +241,7 @@ impl LevelEditorState {
         self.current_sector = Some(key);
         self.selection.retain(|i| !matches!(i, SelItem::Sector(_)));
         self.selection.push(SelItem::Sector(key));
-        self.dirty = true;
+        self.undo.mark_dirty();
         Damage::Edited
     }
 
@@ -265,15 +265,15 @@ impl LevelEditorState {
         merge_sectors(map, &[pair]);
         self.current_sector = Some(pair.0.min(pair.1));
         self.selection.retain(|i| !matches!(i, SelItem::Sector(_)));
-        self.dirty = true;
+        self.undo.mark_dirty();
         Damage::Edited
     }
 }
 
 /// Sector slot of the floor below `p` via a downward ray through the 3D mesh.
-fn floor_sector_below(p: [f32; 2], mesh: &[Vert3D]) -> Option<u32> {
+fn floor_sector_below(p: [f32; 2], mesh: &PagedVec<Vert3D>) -> Option<u32> {
     let origin = [p[0], p[1], FLOOR_PROBE_Z];
     let hit = pick_mesh(mesh, origin, [0.0, 0.0, -1.0])?;
-    let v = mesh[hit.tri];
+    let v = mesh.get(hit.tri);
     (v.surface == SURFACE_FLOOR).then_some(v.sector)
 }

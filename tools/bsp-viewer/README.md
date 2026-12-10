@@ -1,9 +1,6 @@
 # BSP viewer
 
-Run the GPUI viewer after materializing the patched dependencies:
-
 ```sh
-just setup-vendor
 cargo run -p bsp-viewer --locked -- --iwad data/doom1.wad --map E1M1
 ```
 
@@ -12,11 +9,23 @@ without opening a window.
 
 ## Viewer
 
-The GPUI module contains the window, controls, events, clipboard access and image
-upload. The map model, layer drawing, selection, diagnostics, camera and moving
-sectors live in `src/viewer/`. The tiny-skia 2D canvas and Software3D renderer
-produce opaque RGBA frames. Texture uploads are cached until a frame changes,
-and replaced images are explicitly evicted from GPUI's GPU atlas.
+`src/ui.rs` contains the Iced window, sidebar controls, help panel, input events
+and clipboard writes. The map model, layer drawing, selection, diagnostics,
+camera and moving sectors live in `src/viewer/`.
+
+In 2D, `MapViewerApp` is an Iced canvas program. The map layers and the hover,
+selection and drag marks draw into two geometry caches, and
+`MapViewerApp::redraw` clears only the caches a change touched. Points that are
+not finite and polygons with fewer than three corners are skipped before paths
+are built.
+
+In 3D, `redraw` renders the Software3D frame at the window's scale factor,
+capped so neither side exceeds `MAX_FRAME_SIDE` pixels, and returns nothing while
+the view is unchanged. Its `0xAARRGGBB` pixels are written out little-endian as
+BGRA bytes into an `Arc<ui_common::frame_view::Frame>` with the next revision
+number. The `frame_view` shader widget shows it and writes its texture only when
+the revision or the frame size changes. Frames do not use an Iced image: Iced
+uploads RGBA images over 2 MiB off-thread, and a window-sized frame exceeds that.
 
 ## Controls
 
@@ -26,16 +35,12 @@ and replaced images are explicitly evicted from GPUI's GPU atlas.
   Cmd/Ctrl+Shift+drag queries a rectangle. Queries print and copy to the clipboard.
 - In 3D, WASD moves, Q/E moves down/up, Shift moves faster, and clicking activates
   doors or lifts.
-- The Help box above the map can expand or minimize.
+- The Help box in the map's top-right corner expands or collapses.
 
 ## Appearance
 
-The shared `ui-common` crate supplies the editor's named light/dark theme colours,
-system appearance switching, standard Zed widgets and SVG icons. On macOS the
-themed titlebar retains the native window buttons. Cmd+Q quits (Ctrl+Q elsewhere).
-
-## Dependencies
-
-GPUI and `gpui_platform` come from crates.io at 0.3.0, pinned in the workspace
-manifest. Run `just setup-vendor` once after cloning, before any Cargo command;
-it materializes the patched crates `[patch.crates-io]` points at.
+The sidebar's Theme list picks one of Iced's built-in themes, or System to follow
+the system light/dark mode with Iced's default Light and Dark. Widgets use Iced's
+built-in styles through the shared `ui-common` widgets and vector icons, and the
+map colours come from the shown theme's palette. On macOS the window keeps its
+native buttons over a transparent titlebar that a themed titlebar row fills.

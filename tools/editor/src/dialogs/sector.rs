@@ -1,180 +1,169 @@
-//! Floor and ceiling previews, flat selection and heights.
+//! The sector editor: floor and ceiling previews, heights and a flat grid.
 
 pub(crate) mod actions;
 
-use super::*;
-use crate::components::types::{FlatSlot, GfxEntry};
-use crate::gfx::image::UiImage;
+use iced::widget::image::{FilterMethod, Handle};
+use iced::widget::{self, Column, Image, Row, Widget as _, space};
+use iced::{ContentFit, Length};
+use ui_common::draft::{NumberField, number_field};
+use ui_common::metrics::{GAP, LABEL_WIDTH, NUMBER_FIELD_WIDTH};
+use ui_common::virtual_list::ListScroll;
+use ui_common::widgets::{label, scrollbar, tool_button};
+use ui_common::{Element, form};
 
-#[derive(Clone)]
+use super::{Control, MAP_VALUES, Message as DialogMessage, asset_picker};
+use crate::app::action::Action;
+use crate::app::session::Session;
+use crate::boundary::FlatSlot;
+use crate::components::types::GfxEntry;
+use crate::level_editor::LevelEditorState;
+use crate::level_editor::state::Damage;
+use actions::SectorEditDraft;
+
+const SLOTS: [FlatSlot; 2] = [FlatSlot::Ceil, FlatSlot::Floor];
+/// Wide enough for a height field beside its label.
+const PREVIEWS_WIDTH: f32 = LABEL_WIDTH + GAP + NUMBER_FIELD_WIDTH;
+const PREVIEW: f32 = 128.;
+
+#[derive(Clone, Debug)]
+pub(crate) enum Message {
+    Slot(FlatSlot),
+    Input(FlatSlot, String),
+    Step(FlatSlot, i32),
+    Submit,
+    Pick(usize),
+}
+
 pub(crate) struct SectorDraft {
-    pub(crate) sector_index: i32,
-    pub(crate) ceil_img: UiImage,
-    pub(crate) floor_img: UiImage,
+    pub(crate) ceil_img: Option<Handle>,
+    pub(crate) floor_img: Option<Handle>,
+    /// Display scale the previews were rendered for.
+    pub(crate) ratio: f32,
     pub(crate) selected_slot: FlatSlot,
     pub(crate) entries: Vec<GfxEntry>,
-    pub(crate) active_index: i32,
-    pub(crate) floor_h: i32,
-    pub(crate) ceil_h: i32,
+    pub(crate) active_index: Option<usize>,
+    pub(crate) floor_h: NumberField,
+    pub(crate) ceil_h: NumberField,
+    pub(crate) edit: Option<SectorEditDraft>,
+}
+
+impl From<Message> for DialogMessage {
+    fn from(message: Message) -> Self {
+        Self::Control(Control::Sector(message))
+    }
 }
 
 impl Default for SectorDraft {
     fn default() -> Self {
         Self {
-            sector_index: -1,
-            ceil_img: Default::default(),
-            floor_img: Default::default(),
-            selected_slot: Default::default(),
-            entries: Default::default(),
-            active_index: -1,
-            floor_h: Default::default(),
-            ceil_h: Default::default(),
+            ceil_img: None,
+            floor_img: None,
+            ratio: 1.,
+            selected_slot: FlatSlot::Ceil,
+            entries: Vec::new(),
+            active_index: None,
+            floor_h: NumberField::new(0, MAP_VALUES),
+            ceil_h: NumberField::new(0, MAP_VALUES),
+            edit: None,
         }
     }
 }
 
-impl DialogsView {
-    pub(super) fn sector_editor(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let previews = self.sector_previews(window, cx);
-        let grid = self.asset_grid(
-            "sector",
-            |this| &this.drafts.sector.entries,
-            self.drafts.sector.active_index,
-            self.popup_geom(PopupId::SectorEdit).w - 256.,
-            cx,
-            Self::pick_sector_flat,
-        );
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .gap_2()
-            .child(self.forms.segmented(
-                "sector-slot",
-                ["Floor", "Ceiling"],
-                usize::from(self.drafts.sector.selected_slot == FlatSlot::Ceil),
-                cx.listener(|this, index: &usize, _, cx| {
-                    actions::select_flat(
-                        &mut this.drafts,
-                        if *index == 0 {
-                            FlatSlot::Floor
-                        } else {
-                            FlatSlot::Ceil
-                        },
-                    );
-                    cx.notify();
-                }),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_3()
-                    .child(previews)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .child(grid),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn sector_previews(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let draft = &self.drafts.sector;
-        let mut previews = div()
-            .id("sector-previews")
-            .flex()
-            .flex_col()
-            .gap_2()
-            .w(px(220.))
-            .flex_shrink_0()
-            .h_full()
-            .overflow_y_scroll();
-        for (label, slot, image, height) in [
-            (
-                "Ceiling",
-                FlatSlot::Ceil,
-                draft.ceil_img.clone(),
-                draft.ceil_h,
-            ),
-            (
-                "Floor",
-                FlatSlot::Floor,
-                draft.floor_img.clone(),
-                draft.floor_h,
-            ),
-        ] {
-            let image = self.forms.image(format!("sector-preview-{slot:?}"), image);
-            let inputs = self.forms.inputs.clone();
-            let focus = self.forms.focus.clone();
-            let callback = cx.listener(move |this, _, _, cx| {
-                actions::select_flat(&mut this.drafts, slot);
-                cx.notify();
-            });
-            previews = previews
-                .child(
-                    Button::new(SharedString::from(format!("sector-slot-{slot:?}")), "")
-                        .tab_index(0_isize)
-                        .full_width()
-                        .height(px(156.))
-                        .style(ButtonStyle::Outlined)
-                        .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                        .toggle_state(draft.selected_slot == slot)
-                        .aria_label(label)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .w_full()
-                                .gap_1()
-                                .child(div().h(px(128.)).children(image))
-                                .child(Label::new(label)),
-                        )
-                        .on_click(move |event, window, cx| {
-                            if flush_input_registry(&inputs, window, cx) {
-                                window.focus(&focus, cx);
-                            }
-                            callback(event, window, cx);
-                        }),
-                )
-                .child(self.forms.field(
-                    format!("sector-height-{slot:?}"),
-                    "Height",
-                    height.to_string(),
-                    cx.listener(move |this, value: &String, _, cx| {
-                        if let Ok(n) = value.parse() {
-                            if slot == FlatSlot::Floor {
-                                this.drafts.sector.floor_h = n;
-                            } else {
-                                this.drafts.sector.ceil_h = n;
-                            }
-                            let damage = actions::height_changed(
-                                &mut this.drafts,
-                                &mut this.shared.borrow_mut(),
-                            );
-                            Self::emit_damage(damage, cx);
-                        }
-                    }),
-                    |_, _, _| {},
-                    window,
-                    cx,
-                ));
+impl SectorDraft {
+    pub(super) fn height(&mut self, slot: FlatSlot) -> &mut NumberField {
+        match slot {
+            FlatSlot::Floor => &mut self.floor_h,
+            FlatSlot::Ceil => &mut self.ceil_h,
         }
-        previews.into_any_element()
     }
-    fn pick_sector_flat(&mut self, name: &str, cx: &mut Context<Self>) {
-        let damage = actions::pick_flat(&mut self.drafts, &mut self.shared.borrow_mut(), name);
-        Self::emit_damage(damage, cx);
+}
+
+fn height_id(slot: FlatSlot) -> widget::Id {
+    widget::Id::new(match slot {
+        FlatSlot::Floor => "dialog-sector-floor",
+        FlatSlot::Ceil => "dialog-sector-ceiling",
+    })
+}
+
+pub(super) fn update(
+    draft: &mut SectorDraft,
+    session: &Session,
+    editor: &mut LevelEditorState,
+    message: Message,
+) -> (Damage, Action) {
+    match message {
+        Message::Slot(slot) => {
+            actions::select_flat(draft, slot);
+            (Damage::None, Action::None)
+        }
+        Message::Input(slot, text) => {
+            draft.height(slot).input(text);
+            (Damage::None, Action::None)
+        }
+        Message::Step(slot, delta) => (
+            actions::step(draft, session, editor, slot, delta),
+            Action::None,
+        ),
+        Message::Submit => (actions::commit(draft, session, editor), Action::Unfocus),
+        Message::Pick(index) => (
+            actions::pick_flat(draft, session, editor, index),
+            Action::None,
+        ),
     }
+}
+
+pub(super) fn slot_of(id: &widget::Id) -> Option<FlatSlot> {
+    SLOTS.into_iter().find(|slot| height_id(*slot) == *id)
+}
+
+pub(super) fn view<'a>(
+    sector: &'a SectorDraft,
+    scroll: &'a ListScroll,
+) -> Element<'a, DialogMessage> {
+    let previews = Column::with_children(SLOTS.map(|slot| preview(sector, slot)))
+        .spacing(GAP)
+        .width(Length::Fill);
+    let previews = widget::scrollable(previews)
+        .direction(scrollbar())
+        .width(PREVIEWS_WIDTH)
+        .height(Length::Fill);
+    let flats = asset_picker::grid(scroll, &sector.entries, sector.active_index, |index| {
+        DialogMessage::from(Message::Pick(index))
+    });
+    Row::with_children([previews.boxed(), flats])
+        .spacing(GAP)
+        .height(Length::Fill)
+        .boxed()
+}
+
+fn preview(sector: &SectorDraft, slot: FlatSlot) -> Element<'_, DialogMessage> {
+    let (name, image, height) = match slot {
+        FlatSlot::Ceil => ("Ceiling", &sector.ceil_img, &sector.ceil_h),
+        FlatSlot::Floor => ("Floor", &sector.floor_img, &sector.floor_h),
+    };
+    let image: Element<'_, DialogMessage> = match image {
+        Some(handle) => Image::new(handle.clone())
+            .width(PREVIEW)
+            .height(PREVIEW)
+            .content_fit(ContentFit::Contain)
+            .filter_method(FilterMethod::Nearest)
+            .boxed(),
+        None => space().width(PREVIEW).height(PREVIEW).boxed(),
+    };
+    let flat = tool_button(
+        Column::with_children([image, label(name).boxed()]).boxed(),
+        sector.selected_slot == slot,
+    )
+    .width(Length::Fill)
+    .on_press(DialogMessage::from(Message::Slot(slot)));
+    let control = number_field(
+        height_id(slot),
+        height,
+        move |text| DialogMessage::from(Message::Input(slot, text)),
+        move |delta| DialogMessage::from(Message::Step(slot, delta)),
+        DialogMessage::from(Message::Submit),
+    );
+    Column::with_children([flat.boxed(), form::field("Height", control)])
+        .spacing(GAP)
+        .boxed()
 }

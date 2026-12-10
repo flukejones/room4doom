@@ -4,14 +4,13 @@ version.workspace = true
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "ReDoomEd-style Doom map editor (GPUI)"
+description = "ReDoomEd-style Doom map editor (Iced)"
 
 [dependencies]
 argh.workspace = true
 bincode.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }
 colorous.workspace = true
-opaline.workspace = true
 dirs.workspace = true
 png.workspace = true
 rbsp.workspace = true
@@ -22,32 +21,14 @@ rfd.workspace = true
 ron.workspace = true
 serde.workspace = true
 simplelog.workspace = true
-gpui.workspace = true
+iced.workspace = true
 ui-common.workspace = true
 image.workspace = true
-# Same major as wgpu-hal below: the Metal surface interop goes through as_hal.
-wgpu = { version = "30", default-features = false, features = [
-  "std",
-  "parking_lot",
-  "dx12",
-  "metal",
-  "gles",
-  "vulkan",
-  "wgsl",
-] }
 pollster.workspace = true
-async-channel = "2"
 wad.workspace = true
 
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-core-foundation = "0.3"
-objc2-core-video = "0.3"
-objc2-metal = "0.3"
-wgpu-hal = { version = "30", features = ["metal"] }
-
 [dev-dependencies]
-gpui = { workspace = true, features = ["test-support"] }
+iced_test.workspace = true
 test-utils.workspace = true
 [lints]
 workspace = true

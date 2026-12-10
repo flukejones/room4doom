@@ -37,7 +37,7 @@ use crate::level_editor::state::{
 use crate::level_editor::view::{PICK_RADIUS, vert_pair};
 use crate::render::editor_camera::EditorCamera;
 use crate::render::frame3d::Vert3D;
-use crate::render::style::CanvasStyle;
+use crate::render::paged::PagedVec;
 use crate::render::view::{DEFAULT_GRID, WorldRect, snap};
 use crate::undo::UndoStack;
 
@@ -126,7 +126,6 @@ pub struct LevelEditorState {
     pub thing_colors: HashMap<i32, [u8; 4]>,
     /// `[half_w, half_h]` per kind; absent kinds fall back to body-radius.
     pub thing_extents: HashMap<i32, [f32; 2]>,
-    pub style: CanvasStyle,
     pub cursor_world: [f32; 2],
     /// Panel-open sector; `None` hides the panel.
     pub current_sector: Option<SectorKey>,
@@ -136,12 +135,9 @@ pub struct LevelEditorState {
     pub thing_template: ThingTemplate,
     pub sector_fill: SectorFill,
     pub skill_filter: SkillFilter,
-    pub dirty: bool,
-    /// Set when Sector tool samples; UI reads then clears.
-    pub sampled_sector: Option<SectorKey>,
     pub clipboard: MapClipboard,
     /// Retained 3D mesh for ray-vs-mesh picking; refreshed on geometry rebuild.
-    pub surface_mesh: Vec<Vert3D>,
+    pub surface_mesh: PagedVec<Vert3D>,
     /// BVH over `surface_mesh` + thing billboards.
     pub bvh: MeshBvh,
     /// `{v1,v2}` → linedef key; used to classify mesh edges during pick.
@@ -182,7 +178,6 @@ impl LevelEditorState {
             undo: UndoStack::new(),
             thing_colors,
             thing_extents: HashMap::new(),
-            style: CanvasStyle::default(),
             cursor_world: [0.0, 0.0],
             current_sector: None,
             selected_surface: None,
@@ -194,10 +189,8 @@ impl LevelEditorState {
             },
             sector_fill: SectorFill::default(),
             skill_filter: SkillFilter::default(),
-            dirty: false,
-            sampled_sector: None,
             clipboard: MapClipboard::default(),
-            surface_mesh: Vec::new(),
+            surface_mesh: PagedVec::new(),
             bvh: MeshBvh::default(),
             edge_lines: HashMap::new(),
             draw_plane_z: None,
@@ -205,7 +198,7 @@ impl LevelEditorState {
         }
     }
 
-    /// Install a map. Caller must also call `EditorSession::reset_map` to clear caches.
+    /// Install a map. Caller must also call `project::reset_document` to clear caches.
     pub fn load_map(&mut self, mut map: EditorMap, name: &str) -> Damage {
         self.clear_map();
         if let Some(bounds) = map_bounds(&map) {
@@ -222,6 +215,7 @@ impl LevelEditorState {
     /// Release the document and map-scoped interaction state, retaining editor preferences.
     pub fn clear_map(&mut self) {
         self.map = None;
+        self.undo = UndoStack::new();
         self.map_name.clear();
         self.camera.reset();
         self.tool = Tool::Select(SelectMode::All);
@@ -229,13 +223,11 @@ impl LevelEditorState {
         self.selection.clear();
         self.current_sector = None;
         self.selected_surface = None;
-        self.sampled_sector = None;
         // Fresh maps re-issue generation-0 keys, so the old pick mesh could alias them.
-        self.surface_mesh = Vec::new();
+        self.surface_mesh = PagedVec::new();
         self.bvh = MeshBvh::default();
         self.edge_lines.clear();
         self.snap_index = None;
-        self.dirty = false;
     }
 
     /// Rebuild pick mesh without the renderer (headless/tests).
@@ -247,7 +239,7 @@ impl LevelEditorState {
                 let tris = triangulate::build_sector_tris(map);
                 frame3d::build_surface(map, &tris, &HashMap::new()).0
             }
-            None => Vec::new(),
+            None => PagedVec::new(),
         };
         self.rebuild_bvh();
     }

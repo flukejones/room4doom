@@ -79,8 +79,9 @@ doomed-parser = { path = "./tools/doomed-parser" }
 editor-core = { path = "./tools/editor-core" }
 ui-common = { path = "./tools/ui-common" }
 
-gpui = { version = "0.3.0", default-features = false }
-gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit", "x11", "wayland"] }
+iced = { git = "https://github.com/iced-rs/iced.git", rev = "2603a80a0cf376d22d1475fb9da548607d0580ac", default-features = false, features = ["wgpu-bare", "thread-pool", "x11", "wayland", "wayland-dlopen", "wayland-decorations", "linux-theme-detection", "image-without-codecs", "canvas", "advanced"] }
+iced_test = { git = "https://github.com/iced-rs/iced.git", rev = "2603a80a0cf376d22d1475fb9da548607d0580ac" }
+mundy = { version = "0.2", default-features = false, features = ["color-scheme", "async-io"] }
 image = { version = "0.25", default-features = false }
 
 winit = "0.30"
@@ -119,9 +120,6 @@ bincode = "1.0"
 png = "0.17"
 bitflags = "2"
 colorous = "1"
-opaline = { version = "0.4", default-features = false, features = [
-  "builtin-themes",
-] }
 
 # PK3 loading only needs flate2; wad supplies its Rust backend. Avoid Zopfli's
 # compression-only encoder pulled in by zip's umbrella `deflate` feature.

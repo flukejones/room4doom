@@ -1,13 +1,14 @@
-//! Audit panel boundary: run the geometric + structural scans, list the issues, and jump the canvas to a picked one; also wires the Heal Geometry menu action.
+//! Audit scans: the geometric and structural issues of the open map, and the canvas jump to a picked one.
 
 use editor_core::validate::Issue;
 use editor_core::{
     ArenaKey as _, EditorMap, GeomIssue, LineKey, SectorKey, VertKey, audit_geometry, validate,
 };
 
-use crate::app::session::{Damage, EditorSession, SelItem};
-use crate::dialogs::drafts::DialogDrafts;
-use crate::level_editor::HEAL_TOL;
+use super::AuditDraft;
+use crate::level_editor::state::Damage;
+use crate::level_editor::{HEAL_TOL, LevelEditorState};
+use crate::render::input::SelItem;
 use crate::render::view::WorldRect;
 
 /// The map element an audit row points at.
@@ -18,24 +19,21 @@ pub(crate) enum AuditTarget {
     Sector(SectorKey),
 }
 
-/// Re-run both scans and push the rows; targets stay index-parallel in `EditorSession`.
-pub(crate) fn refresh(drafts: &mut DialogDrafts, state: &EditorSession) {
-    let mut rows: Vec<String> = Vec::new();
-    let mut targets: Vec<AuditTarget> = Vec::new();
-    {
-        if let Some(map) = &state.map_editor.map {
-            for issue in audit_geometry(map, HEAL_TOL) {
-                rows.push(geom_row(&issue));
-                targets.push(geom_target(&issue));
-            }
-            for issue in validate(map) {
-                rows.push(issue.to_string());
-                targets.push(AuditTarget::Line(structural_line(&issue)));
-            }
+pub(crate) fn refresh(audit: &mut AuditDraft, editor: &LevelEditorState) {
+    audit.issues.clear();
+    audit.targets.clear();
+    if let Some(map) = &editor.map {
+        for issue in audit_geometry(map, HEAL_TOL) {
+            audit.issues.push(geom_row(&issue));
+            audit.targets.push(geom_target(&issue));
+        }
+        for issue in validate(map) {
+            audit.issues.push(issue.to_string());
+            audit
+                .targets
+                .push(AuditTarget::Line(structural_line(&issue)));
         }
     }
-    drafts.audit_targets = targets;
-    drafts.audit.issues = rows;
 }
 
 fn geom_row(issue: &GeomIssue) -> String {
@@ -98,31 +96,27 @@ fn structural_line(issue: &Issue) -> LineKey {
 }
 
 /// Select the picked issue's element and centre the camera on it (zoom kept).
-pub(crate) fn jump_to(drafts: &DialogDrafts, state: &mut EditorSession, index: usize) -> Damage {
-    let Some(target) = drafts.audit_targets.get(index).copied() else {
+pub(crate) fn jump_to(audit: &AuditDraft, editor: &mut LevelEditorState, index: usize) -> Damage {
+    let Some(target) = audit.targets.get(index).copied() else {
         return Damage::None;
     };
-    {
-        let Some(map) = &state.map_editor.map else {
-            return Damage::None;
-        };
-        let Some(at) = target_point(map, target) else {
-            return Damage::None;
-        };
-        match target {
-            AuditTarget::Line(k) => state.map_editor.selection.replace(SelItem::Line(k)),
-            AuditTarget::Vertex(k) => state.map_editor.selection.replace(SelItem::Vertex(k)),
-            AuditTarget::Sector(k) => {
-                state.map_editor.selection.replace(SelItem::Sector(k));
-                state.map_editor.current_sector = Some(k);
-            }
+    let Some(at) = editor
+        .map
+        .as_ref()
+        .and_then(|map| target_point(map, target))
+    else {
+        return Damage::None;
+    };
+    match target {
+        AuditTarget::Line(k) => editor.selection.replace(SelItem::Line(k)),
+        AuditTarget::Vertex(k) => editor.selection.replace(SelItem::Vertex(k)),
+        AuditTarget::Sector(k) => {
+            editor.selection.replace(SelItem::Sector(k));
+            editor.current_sector = Some(k);
         }
-        state
-            .map_editor
-            .camera
-            .center_on(WorldRect::point(at[0], at[1]));
-        Damage::Edited
     }
+    editor.camera.center_on(WorldRect::point(at[0], at[1]));
+    Damage::Edited
 }
 
 /// A representative world point for the target; `None` when the key went stale.

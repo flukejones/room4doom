@@ -773,9 +773,6 @@ impl Software25D {
             start += 1;
         }
 
-        if x1 >= self.solidsegs[start].first && x2 <= self.solidsegs[start].last {
-            return false;
-        }
-        true
+        x1 < self.solidsegs[start].first || x2 > self.solidsegs[start].last
     }
 }

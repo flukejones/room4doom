@@ -1,5 +1,3 @@
-//! Native editor widgets shared by tabs and dialog entities.
+//! Shared editor value types.
 
-mod controls;
-pub(crate) mod forms;
 pub(crate) mod types;

@@ -1,4 +1,3 @@
-mod canvas;
 mod draw;
 mod geom;
 mod movers;
@@ -9,20 +8,36 @@ mod spatial;
 
 pub mod data;
 
-pub use canvas::Frame;
 pub use data::{ViewerData, extract_viewer_data};
 pub use render3d::{Camera3D, Render3DMode, Renderer3D};
 
 use geom::{point_in_polygon, point_to_segment_dist};
 use glam::{Vec2, Vec3};
+use iced::widget::canvas::Cache;
 use level::LevelData;
 use query::DragTool;
 use std::fmt::Write;
+use std::mem;
+use std::sync::Arc;
+use ui_common::appearance::CanvasColors;
+use ui_common::frame_view::Frame;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+const MAX_FRAME_SIDE: f32 = 8192.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseButton {
     Primary,
     Middle,
+}
+
+/// What must be redrawn; ordered so `max` merges two changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Damage {
+    Clean,
+    /// Hover, selection and drag marks over an unchanged 2D map.
+    Overlay,
+    /// The 2D map layers, or anything at all in 3D.
+    Map,
 }
 
 #[derive(Clone, Copy)]
@@ -162,15 +177,19 @@ pub struct MapViewerApp {
     pointer: Option<Vec2>,
     drag: Option<Drag>,
     held: [bool; 7],
-    frame: Frame,
-    paths: tiny_skia::PathBuilder,
+    // Logical size, like every pointer, zoom and pan value; `scale` applies only to 3D frames.
+    viewport: Vec2,
+    scale: f32,
+    revision: u64,
+    map: Cache,
+    overlay: Cache,
     lines_index: spatial::SpatialIndex,
     vertices_index: spatial::SpatialIndex,
     subsectors_index: spatial::SpatialIndex,
     candidates: Vec<usize>,
     fitted: bool,
-    dirty: bool,
-    style: ui_common::theme::CanvasColors,
+    damage: Damage,
+    style: CanvasColors,
 }
 
 impl MapViewerApp {
@@ -195,7 +214,8 @@ impl MapViewerApp {
             vertices_index,
             subsectors_index,
             candidates: Vec::new(),
-            paths: tiny_skia::PathBuilder::new(),
+            map: Cache::new(),
+            overlay: Cache::new(),
             data,
             state: ViewState {
                 cam,
@@ -208,20 +228,21 @@ impl MapViewerApp {
             pointer: None,
             drag: None,
             held: [false; 7],
-            frame: Frame::default(),
+            viewport: Vec2::ZERO,
+            scale: 1.,
+            revision: 0,
             fitted: false,
-            dirty: true,
-            style: ui_common::theme::resolve(
-                ui_common::theme::DEFAULT_DARK_THEME,
-                ui_common::theme::ThemeVariant::Dark,
-            )
-            .1,
+            damage: Damage::Map,
+            style: CanvasColors::PRINT,
         }
     }
-    pub fn set_style(&mut self, style: ui_common::theme::CanvasColors) {
+    fn mark(&mut self, damage: Damage) {
+        self.damage = self.damage.max(damage);
+    }
+    pub fn set_style(&mut self, style: CanvasColors) {
         if self.style != style {
             self.style = style;
-            self.dirty = true;
+            self.mark(Damage::Map);
         }
     }
     pub fn is_3d(&self) -> bool {
@@ -262,11 +283,11 @@ impl MapViewerApp {
             Control::Unpin => self.state.pinned = false,
             Control::Fit => {
                 self.state.offset = Vec2::ZERO;
-                self.fit_zoom(self.viewport_size());
+                self.fit_zoom(self.viewport);
             }
         }
-        self.update_hover(self.viewport_size() * 0.5, self.pointer);
-        self.dirty = true;
+        self.update_hover(self.viewport * 0.5, self.pointer);
+        self.mark(Damage::Map);
     }
     pub fn key(&mut self, key: &str, down: bool) {
         let index = match key {
@@ -283,13 +304,14 @@ impl MapViewerApp {
     }
     pub fn release_input(&mut self) {
         self.held.fill(false);
-        self.dirty |= self.drag.is_some();
-        self.drag = None;
+        if self.drag.take().is_some() {
+            self.mark(Damage::Overlay);
+        }
         self.state.drag_tool = DragTool::None;
     }
     pub fn pointer_down(&mut self, button: MouseButton, pos: Vec2, command: bool, shift: bool) {
         self.pointer = Some(pos);
-        self.update_hover(self.viewport_size() * 0.5, Some(pos));
+        self.update_hover(self.viewport * 0.5, Some(pos));
         self.drag = Some(Drag {
             button,
             start: pos,
@@ -298,11 +320,11 @@ impl MapViewerApp {
             command,
             shift,
         });
-        self.dirty = true;
+        self.mark(Damage::Overlay);
     }
-    pub fn pointer_move(&mut self, pos: Option<Vec2>) -> bool {
+    pub fn pointer_move(&mut self, pos: Option<Vec2>) {
         if pos == self.pointer && self.drag.is_none() {
-            return false;
+            return;
         }
         let before = (self.hover_key(), self.selection_key());
         self.pointer = pos;
@@ -312,13 +334,13 @@ impl MapViewerApp {
             let delta = pos - drag.last;
             drag.moved |= pos.distance(drag.start) > 3.0;
             if drag.moved && delta != Vec2::ZERO {
-                self.dirty = true;
                 if self.is_3d() && drag.button == MouseButton::Primary {
                     self.state.cam.yaw -= delta.x * 0.005;
                     self.state.cam.pitch =
                         (self.state.cam.pitch - delta.y * 0.005).clamp(-1.5, 1.5);
+                    self.mark(Damage::Map);
                 } else if !self.is_3d() && drag.command && drag.button == MouseButton::Primary {
-                    let start = self.screen_to_map(drag.start, self.viewport_size() * 0.5);
+                    let start = self.screen_to_map(drag.start, self.viewport * 0.5);
                     self.state.drag_tool = if drag.shift {
                         DragTool::RectSelect {
                             start,
@@ -328,16 +350,19 @@ impl MapViewerApp {
                             start,
                         }
                     };
+                    self.mark(Damage::Overlay);
                 } else if !self.is_3d() {
                     self.state.offset += delta;
+                    self.mark(Damage::Map);
                 }
             }
             drag.last = pos;
             self.drag = Some(drag);
         }
-        self.update_hover(self.viewport_size() * 0.5, pos);
-        self.dirty |= before != (self.hover_key(), self.selection_key());
-        self.dirty
+        self.update_hover(self.viewport * 0.5, pos);
+        if before != (self.hover_key(), self.selection_key()) {
+            self.mark(Damage::Overlay);
+        }
     }
     /// Returns clipboard text when a click or completed probe produces a query.
     pub fn pointer_up(&mut self, button: MouseButton, pos: Vec2) -> Option<String> {
@@ -346,9 +371,9 @@ impl MapViewerApp {
             self.drag = Some(drag);
             return None;
         }
-        let tool = std::mem::replace(&mut self.state.drag_tool, DragTool::None);
-        self.dirty = true;
-        let end = self.screen_to_map(pos, self.viewport_size() * 0.5);
+        let tool = mem::replace(&mut self.state.drag_tool, DragTool::None);
+        self.mark(Damage::Overlay);
+        let end = self.screen_to_map(pos, self.viewport * 0.5);
         let query = match tool {
             DragTool::LineProbe {
                 start,
@@ -389,12 +414,12 @@ impl MapViewerApp {
         if self.is_3d() {
             return;
         }
-        let center = self.viewport_size() * 0.5;
+        let center = self.viewport * 0.5;
         let anchor = self.screen_to_map(pos, center);
         self.state.zoom = (self.state.zoom * 1.002_f32.powf(delta)).clamp(0.01, 200.0);
         self.state.offset += pos - self.map_to_screen(anchor, center);
         self.update_hover(center, Some(pos));
-        self.dirty = true;
+        self.mark(Damage::Map);
     }
     pub fn advance(&mut self, dt: f32) {
         if !self.is_3d() {
@@ -415,64 +440,74 @@ impl MapViewerApp {
         }
         self.state.cam.pos +=
             movement.normalize_or_zero() * dt * if self.held[6] { 1200.0 } else { 400.0 };
-        self.dirty |= movement != Vec3::ZERO && dt > 0.0;
+        let mut moved = movement != Vec3::ZERO && dt > 0.0;
         if self.movers.animating()
             && let Some(level) = &mut self.level
         {
             // SAFETY: the boxed level remains pinned for the viewer's lifetime.
-            self.dirty |= self
+            moved |= self
                 .movers
                 .tick(unsafe { level.as_mut().get_unchecked_mut() }, dt);
+        }
+        if moved {
+            self.mark(Damage::Map);
         }
     }
     pub fn animating(&self) -> bool {
         self.is_3d() && (self.held[..6].iter().any(|held| *held) || self.movers.animating())
     }
-    pub fn render_frame(&mut self, width: u32, height: u32) -> &mut Frame {
-        let size = [width.clamp(1, 8192), height.clamp(1, 8192)];
-        if size != self.frame.size {
-            self.frame.size = size;
-            self.update_hover(self.viewport_size() * 0.5, self.pointer);
-            self.dirty = true;
+    /// Clears stale 2D caches, or renders a 3D frame at `scale` pixels per unit; `None` otherwise.
+    pub fn redraw(&mut self, viewport: Vec2, scale: f32) -> Option<Arc<Frame>> {
+        let viewport = viewport.max(Vec2::ONE);
+        if viewport != self.viewport {
+            self.viewport = viewport;
+            self.update_hover(viewport * 0.5, self.pointer);
+            self.mark(Damage::Map);
+        }
+        if scale != self.scale {
+            self.scale = scale;
+            if self.is_3d() {
+                self.mark(Damage::Map);
+            }
         }
         if !self.fitted {
-            self.fit_zoom(self.viewport_size());
-            self.update_hover(self.viewport_size() * 0.5, self.pointer);
+            self.fit_zoom(viewport);
+            self.update_hover(viewport * 0.5, self.pointer);
             self.fitted = true;
         }
-        if self.dirty {
-            if self.is_3d() {
-                if let (Some(level), Some(renderer)) = (&self.level, &mut self.renderer3d) {
-                    let pixels = renderer.render(
-                        level,
-                        &self.state.cam,
-                        self.state.render3d_mode,
-                        (size[0] as usize, size[1] as usize),
-                    );
-                    self.frame.pixels.clear();
-                    self.frame
-                        .pixels
-                        .extend(pixels.iter().flat_map(|pixel| pixel.to_le_bytes()));
-                }
-            } else {
-                let mut pixels = std::mem::take(&mut self.frame.pixels);
-                pixels.resize(size[0] as usize * size[1] as usize * 4, 0);
-                let mut paths = std::mem::take(&mut self.paths);
-                let mut canvas = canvas::Canvas::new(
-                    size[0],
-                    size[1],
-                    &mut pixels,
-                    &mut paths,
-                    canvas::Color(self.style.back),
-                );
-                self.draw_layers(&mut canvas, self.viewport_size() * 0.5);
-                self.paths = paths;
-                self.frame.pixels = pixels;
-            }
-            self.frame.revision = self.frame.revision.wrapping_add(1);
-            self.dirty = false;
+        let damage = mem::replace(&mut self.damage, Damage::Clean);
+        if damage == Damage::Clean {
+            return None;
         }
-        &mut self.frame
+        if !self.is_3d() {
+            self.overlay.clear();
+            if damage == Damage::Map {
+                self.map.clear();
+            }
+            return None;
+        }
+        // A uniform clamp keeps the logical aspect the 3D pick ray assumes.
+        let scale = scale.min(MAX_FRAME_SIDE / viewport.max_element());
+        let size = (viewport * scale).round().max(Vec2::ONE);
+        let (width, height) = (size.x as u32, size.y as u32);
+        let (Some(level), Some(renderer)) = (&self.level, &mut self.renderer3d) else {
+            return None;
+        };
+        let pixels = renderer.render(
+            level,
+            &self.state.cam,
+            self.state.render3d_mode,
+            (width as usize, height as usize),
+        );
+        let mut bgra = Vec::with_capacity(pixels.len() * 4);
+        bgra.extend(pixels.iter().flat_map(|pixel| pixel.to_le_bytes()));
+        self.revision = self.revision.wrapping_add(1);
+        Some(Arc::new(Frame {
+            revision: self.revision,
+            width,
+            height,
+            bgra,
+        }))
     }
     pub fn summary(&self) -> String {
         format!(
@@ -580,14 +615,8 @@ impl MapViewerApp {
         let Some(level) = &mut self.level else { return };
         // SAFETY: moving sector surfaces preserves the pinned LevelData allocation.
         let level = unsafe { level.as_mut().get_unchecked_mut() };
-        let Some(hit) = pick::pick_sector(
-            &level.bsp_3d,
-            &self.state.cam,
-            pos.x,
-            pos.y,
-            self.frame.size[0] as usize,
-            self.frame.size[1] as usize,
-        ) else {
+        let Some(hit) = pick::pick_sector(&level.bsp_3d, &self.state.cam, pos, self.viewport)
+        else {
             return;
         };
         let line = hit.linedef_id.map(|id| &level.linedefs[id]);
@@ -602,9 +631,6 @@ impl MapViewerApp {
             }
         }
     }
-    fn viewport_size(&self) -> Vec2 {
-        Vec2::new(self.frame.size[0] as f32, self.frame.size[1] as f32)
-    }
     fn map_to_screen(&self, pos: Vec2, center: Vec2) -> Vec2 {
         let relative = (pos - self.map_center) * self.state.zoom;
         center + Vec2::new(relative.x, -relative.y) + self.state.offset
@@ -618,7 +644,7 @@ impl MapViewerApp {
         if extent.min_element() > 0.0 {
             self.state.zoom = (size / extent).min_element() * 0.9;
         }
-        self.dirty = true;
+        self.mark(Damage::Map);
     }
     fn update_hover(&mut self, vc: Vec2, pointer_pos: Option<Vec2>) {
         if self.is_3d() {
@@ -699,17 +725,32 @@ impl MapViewerApp {
 
 #[cfg(test)]
 mod tests {
+    use test_utils::{doom1_wad_path, load_map};
+    use wad::WadData;
+
     use super::*;
 
-    #[test]
-    fn indexed_hover_matches_exhaustive_geometry_and_idle_frames_retain_revision() {
-        let wad = wad::WadData::new(&test_utils::doom1_wad_path());
-        let level = test_utils::load_map(&test_utils::doom1_wad_path(), "E1M1");
+    const VIEWPORT: Vec2 = Vec2::new(640., 480.);
+
+    fn e1m1() -> MapViewerApp {
+        let wad = WadData::new(&doom1_wad_path());
+        let level = Box::pin(load_map(&doom1_wad_path(), "E1M1"));
         let data = extract_viewer_data("E1M1", &level, &wad);
-        let mut app = MapViewerApp::new(data, None, None, Camera3D::default());
+        let renderer = Renderer3D::new(&wad, Render3DMode::Textured, 640, 480);
+        let cam = Camera3D {
+            pos: Vec3::new(1000., -3000., 64.),
+            yaw: 0.,
+            pitch: 0.,
+        };
+        MapViewerApp::new(data, Some(level), Some(renderer), cam)
+    }
+
+    #[test]
+    fn indexed_hover_matches_exhaustive_geometry_and_redraws_follow_damage() {
+        let mut app = e1m1();
         app.control(Control::Layer(Layer::Vertices));
-        app.render_frame(640, 480);
-        let center = app.viewport_size() * 0.5;
+        app.redraw(VIEWPORT, 1.);
+        let center = app.viewport * 0.5;
         for zoom in [0.05, 1., 8.] {
             app.state.zoom = zoom;
             for y in (0_u16..480).step_by(17) {
@@ -771,26 +812,37 @@ mod tests {
         }
         app.pointer_move(None);
         app.pointer_move(Some(Vec2::splat(-1_000_000.)));
-        let revision = app.render_frame(640, 480).revision;
-        let pixels = std::mem::take(&mut app.frame.pixels);
-        assert!(!app.pointer_move(Some(Vec2::splat(-999_999.))));
-        assert_eq!(app.render_frame(640, 480).revision, revision);
-        assert!(
-            app.frame.pixels.is_empty(),
-            "unchanged pixels already belong to presentation"
+        assert!(app.redraw(VIEWPORT, 1.).is_none(), "2D draws on the canvas");
+        app.pointer_move(Some(Vec2::splat(-999_999.)));
+        assert_eq!(
+            app.damage,
+            Damage::Clean,
+            "moving over empty space keeps both layers"
         );
+        let line = &app.data.linedefs[0];
+        let midpoint = app.map_to_screen((line.v1 + line.v2) * 0.5, center);
+        app.pointer_move(Some(midpoint));
+        assert_eq!(
+            app.damage,
+            Damage::Overlay,
+            "hovering a line keeps the map layer"
+        );
+        app.redraw(VIEWPORT, 1.);
         app.control(Control::Layer(Layer::Fill));
-        let changed = app.render_frame(640, 480);
-        assert_ne!(changed.revision, revision);
-        assert_eq!(changed.pixels.len(), pixels.len());
-        assert_ne!(changed.pixels, pixels);
+        assert_eq!(app.damage, Damage::Map, "a layer toggle redraws the map");
+        assert!(app.redraw(VIEWPORT, 1.).is_none());
+        assert_eq!(app.damage, Damage::Clean);
         app.control(Control::View3D);
-        let revision = app.render_frame(640, 480).revision;
+        let entered = app
+            .redraw(VIEWPORT, 2.)
+            .expect("entering 3D renders a frame");
+        assert_eq!((entered.width, entered.height), (1280, 960));
         app.advance(0.016);
-        assert_eq!(app.render_frame(640, 480).revision, revision);
+        assert!(app.redraw(VIEWPORT, 2.).is_none());
         app.key("w", true);
         app.advance(0.016);
         assert!(app.animating());
-        assert_ne!(app.render_frame(640, 480).revision, revision);
+        let moved = app.redraw(VIEWPORT, 2.).expect("flying repaints");
+        assert_ne!(moved.revision, entered.revision);
     }
 }

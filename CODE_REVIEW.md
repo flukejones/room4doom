@@ -123,7 +123,7 @@ Strictly typed and memory-safe, but logical and layout traps remain. Shaders are
 
 - **File layout order, top to bottom:** `mod` → `use` (incl. re-exports) → `const`/`static` → newtypes → simple enums/structs (unit/no-impl or basic-impl) → richer structs/enums → everything else in *use order*, each item declared before it is used. Flag a newtype or `const` stranded between functions, or an item referenced above its declaration.
 - **Magic numbers** (atlas size, tic rate, scroll/scale tuning, light falloff) are named `const` at module top, not bare literals — especially when the same value is duplicated in a WGSL shader (cross-language drift risk; cross-reference it).
-- **Scalar constants shared across a language boundary have ONE source.** A comment saying "must match X in Y" is not a contract — it drifts silently. WGSL: substitute the Rust values over defaults declared in the shader file (the editor's `surface_wgsl` rewrites `SURFACE_*`, fill thresholds, sentinels in place — prepending instead leaves the file broken for wgsl-analyzer). Native UI: reuse feature types and `EditorTab`; do not repeat integer mappings in menus and views.
+- **Scalar constants shared across a language boundary have ONE source.** A comment saying "must match X in Y" is not a contract — it drifts silently. WGSL: substitute the Rust values over defaults declared in the shader file (the editor's `surface_wgsl` rewrites `SURFACE_*`, fill thresholds, sentinels in place — prepending instead leaves the file broken for wgsl-analyzer). Native UI: reuse feature types and `Tab`; do not repeat integer mappings in menus and views.
 - **Enum ↔ int via explicit `match`, never `as`** for GPU/config mappings — `SkyMode as u32` silently breaks if a variant is reordered; `match mode { Static => 0, Dynamic => 1 }` is stable and documents the wire contract.
 - **Stringly-typed finite sets** → enums (`TryFrom` for unknown-input parsing, never silent-default).
 - **`pub(crate)` over `pub`** for items used only within the crate; audit `pub use` for an actual external consumer. A `pub` BSP3D field only read inside `build.rs` should be `pub(crate)`.
@@ -143,61 +143,62 @@ Strictly typed and memory-safe, but logical and layout traps remain. Shaders are
 
 ## Concurrency
 
-The engine uses synchronous worker threads and channels. The sound backend owns a dedicated thread fed by `SoundAction`; the editor offloads BSP/export/launch to `std::thread` workers and awaits their `async_channel` results on GPUI's foreground executor. Reuse these paths rather than adding another runtime.
+The engine uses synchronous worker threads and channels. The sound backend owns a dedicated thread fed by `SoundAction`; the editor runs export, BSP, PNG and launch jobs on `std::thread` workers and receives each result as an Iced `Task` (`app/jobs.rs`). Reuse these paths rather than adding another runtime.
 
 - **Flag a `!Send` value (`Rc`, `RefCell`, native UI handles) captured into a spawned thread.** The worker must take an owned snapshot; return owned outcomes through the channel, never by sharing the `Rc`.
-- **Flag blocking/long work on a thread that must stay responsive** — heavy CPU (BSP build) or sync I/O on the GPUI foreground thread freezes the UI. Move it to the worker thread (see `jobs.rs`).
+- **Flag blocking/long work on a thread that must stay responsive** — heavy CPU (BSP build) or sync I/O inside `EditorApp::update` freezes the UI. Move it to a worker (see `jobs.rs`).
 - **Flag held-across-statement lock guards on sync mutexes.** `let lock = m.lock(); let n = lock.foo().bar;` holds the lock for the rest of the scope. Prefer a single chained expression: `let n = m.lock()…foo().bar;`. Multi-line bodies that need the guard longer should `drop(lock);` at the earliest safe point. Same judgement for a long-lived `RefCell` `borrow_mut()` held across a re-entrant call.
 
-## GPUI architecture
+## Iced state and actions
 
-The editor's presentation is grouped by feature under `tools/editor/src/tabs/` and `dialogs/`. Each tab and the dialog host is a persistent GPUI entity. `MapEditor` owns plain `MapPresentation`; `DialogsView` owns plain `DialogDrafts`. Their commands share the same domain path with headless callers. `app/window.rs` composes entities and routes typed requests; `app/session.rs` owns project/resources and the editing session. `EditorAppearance` contains shell chrome only. Pure editing values live in `level_editor/state.rs`; GPU caches live in `render/cache.rs`.
+`EditorApp` (`app/mod.rs`) owns the editor by value: `Session`, `Appearance`, `Shell`, the map, WAD and texture tabs, `Dialogs` and `AppMenu`. Each tab's `update` takes `&mut Session`, and the dialog host's also takes `&mut MapTab` for the map edits its dialogs make; each returns an `Action` (`app/action.rs`), which `EditorApp::resolve` turns into a `Task`. After every message `sync_shell` follows a changed document or resource generation into the tabs and dialogs, and refreshes the live editor dialog, the Map tab's assets, the WAD browser, menu and title.
 
-- **Keep business logic in the domain.** GPUI views classify input gestures and call typed feature actions; hit-testing, snap, geometry and undo stay in the editing model. Rendering reconciliation stays below the native presentation adapter. Cross-feature requests use GPUI events handled by the shell.
-- **Flag shadow document state.** Feature rows and fields are a presentation projection, not a second editable map. Widget-local state is for focus, text selection, layout and transient gestures. Do not reintroduce a global property/callback framework.
-- **Recognise gestures once.** Native canvas input owns click/drag/pan/orbit/zoom classification and an explicit drag threshold. Forward semantic actions and deltas to domain callbacks; do not duplicate camera transforms or map decisions in a view.
-- **Plain click replaces selection; modifier click toggles.** A double-click's first click keeps its target selected, so opening an editor never fights a plain-click deselection.
-- **One gated call site means every sibling must gate.** If browser population or a show decision can fail, check every sibling opener for the same success guard.
-- **Dialog lifecycle is explicit.** Opening populates the feature's draft once; closing reverts unapplied live edits. Use direct feature methods and the shared modal host, not callback registration or duplicated population at the button.
-- **Reuse standard Zed widgets and icons.** Shared text input and theme integration live in `ui-common`. Use the active theme for chrome colours and standard widget sizing; reserve absolute positions for overlays, hover previews and movable popup frames.
-- **Flag layout feedback loops.** A canvas size probe should notify only when its size or scale changes. Scroll-to-selection uses the existing scroll handle and measured list geometry, not a render-time mutation loop.
-- **Retire replaced images.** GPUI image caches must evict superseded and hidden previews, including the renderer's cached image resources, rather than accumulating a new image on each edit or zoom.
-- **Use one native menu action path.** macOS gets native app menus and a themed transparent titlebar; avoid a duplicated in-window menu bar.
+- **Flag shared handles to editor state.** An `Rc<RefCell<_>>` or `Arc<Mutex<_>>` around session or tab state duplicates what `EditorApp` already lends as `&mut`.
+- **Cross-feature effects return an `Action`.** A tab or dialog that needs an `AppCommand`, another dialog, a tab switch, a texture-tab message, a focus release, a status line or a `Task` returns it; check it does not call `commands::run` or another tab directly. The dialog host alone is lent `&mut MapTab`, for the map edits its dialogs make (`MapTab::apply`, `MapTab::apply_asset_pick`). Through `resolve`, commands pass `gate`, and every command, dialog open and tab switch runs `before_dispatch`.
+- **A command that drops unsaved work answers `true` in `AppCommand::discards`.** `EditorApp::gate` holds such a command behind the unsaved-changes prompt; check a new `AppCommand` that replaces the map, project or WAD set reports the dirty state it discards.
+- **Document and resource changes reset through their owners.** A map switch runs `Session::reset_map`, which bumps `document_generation`, together with `MapTab::reset_document` (`project::reset_document`, or `MapTab::replace_editor` in `project::close_project`); `Session::invalidate_wad_caches` bumps `resource_generation`. `sync_shell` follows both generations into `Dialogs::document_changed`, `TextureTab::close_resources` and `MapTab::restyle`. State that must reset with the map or WAD set is cleared by its owner's reset or keyed on a generation; flag a command that resets another feature's state by hand.
 
-## GPUI focus and popups
+## Iced focus and text input
 
-Dialogs remain overlays in one editor window. The shared popup composition provides drag/resize, Escape-to-cancel, input swallowing and persisted `PopupId` geometry.
+Each window's root is wrapped in `ui_common::intercept_keys` with `keys::draft_chord`, so the focused field's undo and redo chords reach the editor's draft history before `text_input` binds them. `keys::route` takes the rest in order: menu chords (on macOS only Cmd-Y; the native menu takes the others), Escape in a dialog, arrow steps in the focused field, arrow nudges in a focused dialog, then the active tab's keys. Dialogs are separate windows, one open at a time.
 
-- **Flush property fields before commands change their owner.** Save, quit, map/selection changes and document actions must commit the focused field before operating. Blur must not later apply that old field to a new selection. Action fields create only on explicit submission.
-- **Text input owns text actions.** Clipboard, select-all, undo/redo, IME and character editing go to the focused input first; map and texture shortcuts must not also mutate the document.
-- **Guard every quit path.** Cmd+Q, the app-global fallback and the window close button all honour the unsaved-change guard, including when no element has focus.
-- **Unhandled keys propagate.** Popup and canvas handlers consume only the shortcuts they implement; platform/menu accelerators must remain reachable.
-- **Cancel pointer gestures on deactivation.** A mouse release outside the window or a focus change must not leave map, texture or popup drags latched.
-- **Reuse the shared popup frame and geometry slots.** A new popup needs its own `PopupId` and preference slot; keep its bounds clamped to the window.
+- **Text input owns text keys.** While `Shell::text_focus` is set, edit menu actions (`MenuAction::text_edit`) and tab or canvas keys must not reach the document; check a new key or menu path against the text-focus branches of `keys::route` and `EditorApp::edit`, and the native menu's `text_edit` validation on macOS.
+- **Every drafted field answers the draft keys by id.** A new tab or dialog field has a stable `widget::Id` that its owner resolves for the draft keys its kind takes: `DraftUndo`/`DraftRedo` for a `Draft`, `DraftUndo`/`DraftStep` for a `NumberField`; an id the owner does not know changes nothing.
+- **Drafts commit before anything acts on them.** Menu actions, gated commands, dialog opens and tab switches run `before_dispatch`; a focus change, Tab traversal, a canvas press and a window gaining focus also commit. Check a new entry point that reads, replaces or deselects the edited element commits first.
+- **Focus operations are scoped to one window.** Iced focus operations visit every window's tree; check each focus `operate` is scoped to `focus_root()` (`MAIN_ROOT` or `DIALOG_ROOT`).
+- **Edit commands follow the focused window.** With a dialog window focused, Undo, Redo, Cut, Copy and Paste leave the map and texture tabs alone, Escape closes the dialog and, without text focus, arrows reach it as `Nudge`.
+- **Dialog lifecycle is explicit.** `Dialogs::open` ends the open dialog, keeping its edits, before populating the next; a close request commits and keeps; `Cancel` reverts a live editor's run; a document change closes every dialog but Preferences. Check a new dialog's draft follows the same commit, keep and revert paths.
+- **Guard every quit path.** `MenuAction::Quit` and the main window's `CloseRequested` both go through `gate(AppCommand::Quit)`; a new exit path does too.
+- **Cancel gestures on deactivation.** The main window losing focus, a dialog opening and a tab switch call `cancel_drags`, which abandons the map gesture (an unfinished edit drag leaves the map untouched) and ends the texture drag. A new drag state is cancelled there.
 
-## GPUI threading and scheduling
+## Iced tasks and scheduling
 
-The editor's `Rc<RefCell<EditorSession>>` and native UI handles remain on GPUI's foreground thread.
-
-- **Workers receive snapshots and a sender.** BSP/export/launch jobs must not capture `Rc`, `RefCell`, a native window or feature handles. Await `JobOutcome` delivery through `async_channel` on the foreground executor and apply it there.
-- **Release borrows before handlers, modal dialogs and awaits.** Never hold `EditorSession` or a GPUI entity borrow across a native modal loop or suspended future. The shell dispatches application commands on its foreground task; native path prompts use GPUI futures. Extract input registries before flushing them: a blur listener can update its owning entity. Flush focused fields before dispatching. Reject asynchronous results whose resource or document generation no longer matches.
-- **Schedule deadlines, never busy-poll.** Retain or detach GPUI tasks intentionally. Timers wake the earliest due animation/preview task and stop when idle; channel delivery awaits the receiver.
-- **Keep deadlines local to their owner.** `MapEditor` owns hover, camera, light and BSP deadlines; the shell schedules the earliest wake outside the borrowed editing session. Do not add global timer or callback registries.
-- **Guard job re-entry.** Check `job_busy` before starting another long job; report channel send failures.
+- **Background work is a `Task`.** `jobs::spawn` runs a job on a `std::thread` with owned inputs and answers through a `oneshot`; a worker that dies resolves to the job's failure outcome. Flag a polled channel, a thread joined in `update`, or a worker reading live session or tab state.
+- **Guard job re-entry.** Every job starter returns `None` while `Session::job_busy` is set; `jobs::finish` clears it. A failed result send is logged.
+- **Native dialogs are awaited inside a future.** `rfd` file and message dialogs are shown by awaiting them inside a `Task` future, never from `update`.
+- **A result that acts on the open document, its resources or a dialog carries the identity it was started for.** Export and build outcomes carry the `document` generation, and their trace events play only while it matches; app file picks carry a `Pick` holding the `SessionIdentity`; dialog picks carry the dialog `generation` and `resources`, and placements the dialog `generation`; a pick or placement whose identity differs from the current one is dropped on arrival. Check that a new asynchronous result that acts on the document, its resources or a dialog records its identity at start and compares it on arrival.
+- **No polling; frames only while animating.** `EditorApp::subscription` adds `window::frames()` only while `MapTab::animating()` is true, and each frame runs `MapTab::tick`. Flag a timer or subscription that stays live while nothing animates.
+- **Deadlines live on the state that owns them.** `MapTab` holds the camera, light, BSP-replay and hover deadlines as `Option<Instant>`; `tick` runs the due ones and re-arms or clears each, `animating()` reads all of them plus pending `deferred` damage, and `reset_document` clears them. A new animation adds its deadline there, and every path that ends it clears it: a deadline left `Some` keeps frames subscribed.
 
 ## Editor state lifecycle
 
-The editor's document state (undo, caches, missing resources and render buffers)
-lives in `EditorSession`/`LevelEditorState`; maps are switched in place. Native
-views own their presentation and edit drafts.
+The editor's document state lives in `LevelEditorState` (map, undo, selection,
+pick caches), `MapTab` (render buffers, inspector drafts) and `Session` (missing
+resources); maps are switched in place. Tabs and `Dialogs` own their
+presentation and edit drafts.
 
 - **Generational keys have NO cross-map discriminant.** Fresh maps re-issue slot 0/generation 0, so a key or baked slot index from map A can resolve against map B's arenas. Any cache holding keys or slot-indexed mirrors (`surface_mesh`, `bvh`, `edge_lines`, clipboard, drafts) must be cleared on map switch even when a synchronous rebuild "self-heals" — the gap is one skipped rebuild wide.
-- **`reset_map` clears EVERY map-scoped field.** A field added to `EditorSession`
-  that indexes into the map (an edit draft, a selection, a cache keyed by
-  line/sector id) must be cleared on map switch, and any popup holding such a
-  draft closed by the shell on document replacement — a stale draft applied after a switch
-  writes the old map's data onto the new map's indices. When reviewing a new
-  `EditorSession` field, ask: what happens to it on map switch? Resource and document generations must also invalidate native field histories and cached feature state when identities repeat.
+- **A map switch clears EVERY map-scoped field.** Every switch runs
+  `Session::reset_map` and `MapTab::reset_document` together (`app/project.rs`)
+  and loads into a cleared or fresh `LevelEditorState` (`clear_map`, or
+  `replace_editor` on close). A field added to `Session`, `MapTab` or
+  `LevelEditorState` that indexes into the map (an edit draft, a selection, a
+  cache keyed by line/sector id) must be cleared there, and a dialog holding such
+  a draft is closed by `Dialogs::document_changed` — a stale draft applied after
+  a switch writes the old map's data onto the new map's indices. When reviewing a
+  new field, ask: what happens to it on map switch? Resource and document
+  generations must also invalidate draft histories and cached feature state when
+  identities repeat.
 - **Composite edits record exactly ONE undo step.** Public ops that record
   their own snapshot (`apply_sector`, `add_sector_at`) must not be composed
   directly — a composite (paste) snapshots once up front and calls the
@@ -221,8 +222,7 @@ views own their presentation and edit drafts.
 - **Blocking work off the event loop.** Anything that can take seconds on a
   large input (PNG encode of a 16k map image, BSP build) runs on the worker
   via the `app/jobs.rs` pattern behind `job_busy`. GPU submission/readback stays on
-  the loop (the context lives there) — split the CPU half out. And never hold a
-  `EditorSession` borrow across a modal `rfd` dialog.
+  the loop (the context lives there) — split the CPU half out.
 
 ## Duplication
 

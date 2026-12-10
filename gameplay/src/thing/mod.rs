@@ -1114,10 +1114,7 @@ impl MapObject {
             self.z = self.ceilingz - self.height;
         }
 
-        if self.ceilingz - self.floorz < self.height {
-            return false;
-        }
-        true
+        self.ceilingz - self.floorz >= self.height
     }
 
     /// PIT_ChangeSector

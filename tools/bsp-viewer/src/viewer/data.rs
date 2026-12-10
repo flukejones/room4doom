@@ -1,5 +1,5 @@
-use super::canvas::Color;
 use glam::Vec2;
+use iced::Color;
 use level::special_encode::encode_sector;
 use level::{BSP3D, LevelData, Node3D, is_leaf, leaf_index};
 use wad::WadData;
@@ -169,9 +169,9 @@ pub fn extract_viewer_data(map_name: &str, level_data: &LevelData, wad: &WadData
                         g += ((c >> 8) & 0xFF) as u64;
                         b += (c & 0xFF) as u64;
                     }
-                    Color::from_rgb((r / count) as u8, (g / count) as u8, (b / count) as u8)
+                    Color::from_rgb8((r / count) as u8, (g / count) as u8, (b / count) as u8)
                 }
-                _ => Color::from_rgb(128, 128, 128),
+                _ => Color::from_rgb8(128, 128, 128),
             })
             .collect()
     };

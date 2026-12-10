@@ -1,16 +1,44 @@
-//! Animation sequence drafts and their native popup controls.
+//! Animation sequence drafts: the project's sequences, a new one to add, and the built-in ones.
 
-use super::DialogsView;
-use crate::assets::EditorAssets;
+use std::iter;
+use std::mem;
+
 use editor_core::{AnimDef, Name8};
-use gpui::{AnyElement, Context, Div, Window, div, prelude::*, px};
-use ui_common::ActiveTheme as _;
-use ui_common::widgets::{Color, Label};
+use iced::Length;
+use iced::alignment::Vertical;
+use iced::widget::{self, Column, Row, Rule, Widget as _, rule, text};
+use ui_common::draft::Draft;
+use ui_common::metrics::{GAP, LABEL_WIDTH, SEPARATOR_THICKNESS};
+use ui_common::widgets::{button, framed, label, pick_list, text_field};
+use ui_common::{Element, form};
+use wad::animations::AnimationDef;
+
+use super::{Control, Message as DialogMessage};
+use crate::assets::EditorAssets;
+
+const FIELDS: [AnimField; 3] = [AnimField::Start, AnimField::End, AnimField::Speed];
+const KINDS: [(bool, &str); 2] = [(true, "Wall texture"), (false, "Flat")];
+const INITIAL_SPEED: &str = "8";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnimField {
+    Start,
+    End,
+    Speed,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Message {
+    Kind(usize, bool),
+    Input(usize, AnimField, String),
+    Add,
+    Remove(usize),
+}
 
 #[derive(Default)]
-pub(super) struct AnimationsDraft {
+pub(crate) struct AnimationsDraft {
     rows: Vec<SequenceDraft>,
-    builtins: Vec<&'static wad::animations::AnimationDef>,
+    builtins: Vec<&'static AnimationDef>,
     new: SequenceDraft,
     next_id: usize,
     pub(super) error: &'static str,
@@ -19,9 +47,29 @@ pub(super) struct AnimationsDraft {
 struct SequenceDraft {
     id: usize,
     is_texture: bool,
-    start: String,
-    end: String,
-    speed: String,
+    start: Draft,
+    end: Draft,
+    speed: Draft,
+}
+
+impl From<Message> for DialogMessage {
+    fn from(message: Message) -> Self {
+        Self::Control(Control::Animations(message))
+    }
+}
+
+impl AnimField {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Start => "Start",
+            Self::End => "End",
+            Self::Speed => "Speed",
+        }
+    }
+}
+
+fn field_id(row: usize, field: AnimField) -> widget::Id {
+    widget::Id::from(format!("dialog-animation-{row}-{}", field.label()))
 }
 
 impl Default for SequenceDraft {
@@ -29,17 +77,18 @@ impl Default for SequenceDraft {
         Self {
             id: 0,
             is_texture: true,
-            start: String::new(),
-            end: String::new(),
-            speed: "8".into(),
+            start: Draft::new(String::new()),
+            end: Draft::new(String::new()),
+            speed: Draft::new(INITIAL_SPEED.to_owned()),
         }
     }
 }
 
 impl SequenceDraft {
     fn parse(&self) -> Result<AnimDef, &'static str> {
-        let start = Name8::from_dwd_field(self.start.trim()).map_err(|_| "Invalid start name")?;
-        let end = Name8::from_dwd_field(self.end.trim()).map_err(|_| "Invalid end name")?;
+        let start =
+            Name8::from_dwd_field(self.start.text().trim()).map_err(|_| "Invalid start name")?;
+        let end = Name8::from_dwd_field(self.end.text().trim()).map_err(|_| "Invalid end name")?;
         if start.is_empty() || end.is_empty() {
             return Err("Start and end names are required");
         }
@@ -49,12 +98,29 @@ impl SequenceDraft {
             end,
             speed: self
                 .speed
+                .text()
                 .trim()
                 .parse::<i32>()
                 .ok()
                 .filter(|&speed| speed > 0)
                 .ok_or("Speed must be positive")?,
         })
+    }
+
+    fn field(&mut self, field: AnimField) -> &mut Draft {
+        match field {
+            AnimField::Start => &mut self.start,
+            AnimField::End => &mut self.end,
+            AnimField::Speed => &mut self.speed,
+        }
+    }
+
+    fn text(&self, field: AnimField) -> &str {
+        match field {
+            AnimField::Start => self.start.text(),
+            AnimField::End => self.end.text(),
+            AnimField::Speed => self.speed.text(),
+        }
     }
 }
 
@@ -70,9 +136,9 @@ impl AnimationsDraft {
                 .map(|(id, animation)| SequenceDraft {
                     id,
                     is_texture: animation.is_texture,
-                    start: animation.start.as_str().into(),
-                    end: animation.end.as_str().into(),
-                    speed: animation.speed.to_string(),
+                    start: Draft::new(animation.start.as_str().into()),
+                    end: Draft::new(animation.end.as_str().into()),
+                    speed: Draft::new(animation.speed.to_string()),
                 }),
         );
         self.builtins.clear();
@@ -87,6 +153,35 @@ impl AnimationsDraft {
 
     pub(super) fn parse(&self) -> Result<Vec<AnimDef>, &'static str> {
         self.rows.iter().map(SequenceDraft::parse).collect()
+    }
+
+    pub(super) fn update(&mut self, message: Message) {
+        match message {
+            Message::Kind(id, is_texture) => {
+                if let Some(row) = self.row_mut(id) {
+                    row.is_texture = is_texture;
+                }
+            }
+            Message::Input(id, field, text) => {
+                if let Some(row) = self.row_mut(id) {
+                    row.field(field).edit(text);
+                }
+            }
+            Message::Add => self.add(),
+            Message::Remove(id) => self.rows.retain(|row| row.id != id),
+        }
+    }
+
+    pub(super) fn draft(&mut self, id: &widget::Id) -> Option<&mut Draft> {
+        let (row, field) = self
+            .sequences()
+            .flat_map(|row| FIELDS.map(|field| (row.id, field)))
+            .find(|(row, field)| field_id(*row, *field) == *id)?;
+        Some(self.row_mut(row)?.field(field))
+    }
+
+    fn sequences(&self) -> impl Iterator<Item = &SequenceDraft> {
+        iter::once(&self.new).chain(&self.rows)
     }
 
     fn row_mut(&mut self, id: usize) -> Option<&mut SequenceDraft> {
@@ -110,171 +205,78 @@ impl AnimationsDraft {
             .next_id
             .checked_add(1)
             .expect("animation draft IDs exhausted");
-        self.rows.push(std::mem::replace(&mut self.new, new));
+        self.rows.push(mem::replace(&mut self.new, new));
         self.error = "";
     }
 }
 
-#[derive(Clone, Copy)]
-enum Field {
-    Start,
-    End,
-    Speed,
+pub(super) fn view(draft: &AnimationsDraft) -> Element<'_, DialogMessage> {
+    let add = button("Add sequence").on_press(DialogMessage::from(Message::Add));
+    let separator: Rule<'_> = rule::horizontal(SEPARATOR_THICKNESS);
+    let mut controls = vec![fields(&draft.new), add.boxed(), separator.boxed()];
+    controls.extend(draft.rows.iter().map(|row| {
+        let remove =
+            button("Remove sequence").on_press(DialogMessage::from(Message::Remove(row.id)));
+        framed(
+            Column::with_children([fields(row), remove.boxed()])
+                .spacing(GAP)
+                .boxed(),
+        )
+        .padding(GAP)
+        .width(Length::Fill)
+        .boxed()
+    }));
+    controls.extend(draft.builtins.iter().map(|animation| builtin(animation)));
+    if !draft.error.is_empty() {
+        controls.push(label(draft.error).style(text::danger).boxed());
+    }
+    Column::with_children(controls).spacing(GAP).boxed()
 }
 
-impl Field {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Start => "Start",
-            Self::End => "End",
-            Self::Speed => "Speed",
-        }
-    }
-    fn value(self, row: &mut SequenceDraft) -> &mut String {
-        match self {
-            Self::Start => &mut row.start,
-            Self::End => &mut row.end,
-            Self::Speed => &mut row.speed,
-        }
-    }
+fn fields(row: &SequenceDraft) -> Element<'_, DialogMessage> {
+    let id = row.id;
+    let kind = pick_list(
+        KINDS,
+        KINDS
+            .iter()
+            .find(|(is_texture, _)| *is_texture == row.is_texture)
+            .copied(),
+        |(_, name): &(bool, &str)| (*name).to_owned(),
+        move |(is_texture, _)| DialogMessage::from(Message::Kind(id, is_texture)),
+    )
+    .width(Length::Fill);
+    let mut rows = vec![form::field("Type", kind.boxed())];
+    rows.extend(FIELDS.map(|field| {
+        let input = text_field(field_id(id, field), "", row.text(field))
+            .on_input(move |text| DialogMessage::from(Message::Input(id, field, text)));
+        form::field(field.label(), input.boxed())
+    }));
+    Column::with_children(rows).spacing(GAP).boxed()
 }
 
-impl DialogsView {
-    pub(super) fn animations(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut controls = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(self.animation_fields(None, window, cx))
-            .child(self.forms.button(
-                "add-animation",
-                "Add sequence",
-                cx.listener(|this, _, _, cx| {
-                    this.drafts.animations.add();
-                    cx.notify();
-                }),
-            ))
-            .child(div().border_t_1().border_color(cx.theme().colors().border));
-        for index in 0..self.drafts.animations.rows.len() {
-            let id = self.drafts.animations.rows[index].id;
-            controls = controls.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .p_2()
-                    .border_1()
-                    .rounded_md()
-                    .border_color(cx.theme().colors().border)
-                    .child(self.animation_fields(Some(index), window, cx))
-                    .child(self.forms.button(
-                        ("delete-animation", id),
-                        "Remove sequence",
-                        cx.listener(move |this, _, _, cx| {
-                            this.drafts.animations.rows.retain(|row| row.id != id);
-                            cx.notify();
-                        }),
-                    )),
-            );
-        }
-        for &animation in &self.drafts.animations.builtins {
-            controls = controls.child(builtin_animation(animation, cx));
-        }
-        if !self.drafts.animations.error.is_empty() {
-            controls = controls.child(Label::new(self.drafts.animations.error).color(Color::Error));
-        }
-        controls.into_any_element()
-    }
-
-    fn animation_fields(
-        &mut self,
-        index: Option<usize>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let row = index.map_or(&self.drafts.animations.new, |index| {
-            &self.drafts.animations.rows[index]
-        });
-        let id = row.id;
-        let selected = row.is_texture;
-        let values = [row.start.as_str(), row.end.as_str(), row.speed.as_str()];
-        let kind = self.forms.typed_choices(
-            ("animation-kind", id),
-            [(true, "Wall texture"), (false, "Flat")],
-            Some(&selected),
-            cx.listener(move |this, value: &bool, _, cx| {
-                if let Some(row) = this.drafts.animations.row_mut(id) {
-                    row.is_texture = *value;
-                }
-                cx.notify();
-            }),
-            window,
-            cx,
-        );
-        let mut fields = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(readonly_field("Type", kind));
-        for (field, value) in [Field::Start, Field::End, Field::Speed]
-            .into_iter()
-            .zip(values)
-        {
-            fields = fields.child(self.forms.field(
-                format!("animation-{id}-{}", field.label()),
-                field.label(),
-                value,
-                cx.listener(move |this, value: &String, _, cx| {
-                    if let Some(row) = this.drafts.animations.row_mut(id) {
-                        field.value(row).clone_from(value);
-                    }
-                    cx.notify();
-                }),
-                |_, _, _| {},
-                window,
-                cx,
-            ));
-        }
-        fields
-    }
-}
-
-fn builtin_animation(
-    animation: &'static wad::animations::AnimationDef,
-    cx: &Context<DialogsView>,
-) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .p_2()
-        .border_1()
-        .rounded_md()
-        .border_color(cx.theme().colors().border)
-        .child(Label::new("Built-in").color(Color::Muted))
-        .child(readonly_field(
-            "Type",
-            Label::new(if animation.is_texture {
-                "Wall texture"
-            } else {
-                "Flat"
-            }),
-        ))
-        .child(readonly_field("Start", Label::new(animation.start_name)))
-        .child(readonly_field("End", Label::new(animation.end_name)))
-        .child(readonly_field(
-            "Speed",
-            Label::new(animation.speed.to_string()),
-        ))
-}
-
-fn readonly_field(label: &'static str, value: impl IntoElement) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(div().w(px(140.)).flex_shrink_0().child(Label::new(label)))
-        .child(value)
+fn builtin(animation: &AnimationDef) -> Element<'_, DialogMessage> {
+    let kind = if animation.is_texture {
+        "Wall texture"
+    } else {
+        "Flat"
+    };
+    let row = |name: &'static str, value: Element<'static, DialogMessage>| {
+        Row::with_children([label(name).width(LABEL_WIDTH).boxed(), value])
+            .spacing(GAP)
+            .align_y(Vertical::Center)
+            .boxed()
+    };
+    let rows = [
+        label("Built-in").style(text::secondary).boxed(),
+        row("Type", label(kind).boxed()),
+        row("Start", label(animation.start_name).boxed()),
+        row("End", label(animation.end_name).boxed()),
+        row("Speed", label(animation.speed.to_string()).boxed()),
+    ];
+    framed(Column::with_children(rows).spacing(GAP).boxed())
+        .padding(GAP)
+        .width(Length::Fill)
+        .boxed()
 }
 
 #[cfg(test)]
@@ -286,8 +288,8 @@ mod tests {
         let mut draft = AnimationsDraft::default();
         for (start, end) in [("", "FRAME3"), ("FRAME1", " "), ("-", "FRAME3")] {
             draft.new = SequenceDraft {
-                start: start.into(),
-                end: end.into(),
+                start: Draft::new(start.into()),
+                end: Draft::new(end.into()),
                 ..Default::default()
             };
             draft.add();
@@ -295,7 +297,7 @@ mod tests {
                 draft.rows.is_empty(),
                 "invalid ranges must not enter the list"
             );
-            draft.rows.push(std::mem::take(&mut draft.new));
+            draft.rows.push(mem::take(&mut draft.new));
             assert!(
                 draft.parse().is_err(),
                 "invalid existing ranges must block Apply"

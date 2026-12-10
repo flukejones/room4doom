@@ -1,12 +1,14 @@
 //! Editor preferences, persisted as `{config_dir}/room4doom/editor.ron`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use iced::Theme;
 use rbsp::wad_io::NodesFormat;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use ui_common::appearance::ThemeMode;
 
-use crate::theme;
+use crate::dialogs::DialogKind;
 
 pub(crate) const CONFIG_APP_DIR: &str = "room4doom";
 pub(crate) const EDITOR_CONFIG_FILE: &str = "editor.ron";
@@ -51,8 +53,6 @@ pub enum PreviewMode {
     /// Pinned to map bottom-left, updated instantly on hover.
     PinnedCorner,
 }
-
-pub use ui_common::theme::ThemeMode;
 
 /// `colorous` gradient for sector colour-fill mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -124,21 +124,6 @@ pub struct WindowGeom {
     pub h: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PopupWindow {
-    MapList,
-    Browser,
-    Remap,
-    Prefs,
-    WallEdit,
-    SectorEdit,
-    ProjectSettings,
-    BuildBsp,
-    NewMap,
-    Audit,
-    Animations,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct PopupWindows {
     pub map_list: WindowGeom,
@@ -160,35 +145,35 @@ pub struct PopupWindows {
 }
 
 impl PopupWindows {
-    pub fn get(&self, which: PopupWindow) -> WindowGeom {
+    pub(crate) fn get(&self, which: DialogKind) -> WindowGeom {
         match which {
-            PopupWindow::MapList => self.map_list,
-            PopupWindow::Browser => self.browser,
-            PopupWindow::Remap => self.remap,
-            PopupWindow::Prefs => self.prefs,
-            PopupWindow::WallEdit => self.wall_edit,
-            PopupWindow::SectorEdit => self.sector_edit,
-            PopupWindow::ProjectSettings => self.project_settings,
-            PopupWindow::BuildBsp => self.build_bsp,
-            PopupWindow::NewMap => self.new_map,
-            PopupWindow::Audit => self.audit,
-            PopupWindow::Animations => self.animations,
+            DialogKind::MapList => self.map_list,
+            DialogKind::Browser => self.browser,
+            DialogKind::Remap => self.remap,
+            DialogKind::Prefs => self.prefs,
+            DialogKind::WallEdit => self.wall_edit,
+            DialogKind::SectorEdit => self.sector_edit,
+            DialogKind::ProjectSettings => self.project_settings,
+            DialogKind::BuildBsp => self.build_bsp,
+            DialogKind::NewMap => self.new_map,
+            DialogKind::Audit => self.audit,
+            DialogKind::Animations => self.animations,
         }
     }
 
-    pub fn set(&mut self, which: PopupWindow, geom: WindowGeom) {
+    pub(crate) fn set(&mut self, which: DialogKind, geom: WindowGeom) {
         match which {
-            PopupWindow::MapList => self.map_list = geom,
-            PopupWindow::Browser => self.browser = geom,
-            PopupWindow::Remap => self.remap = geom,
-            PopupWindow::Prefs => self.prefs = geom,
-            PopupWindow::WallEdit => self.wall_edit = geom,
-            PopupWindow::SectorEdit => self.sector_edit = geom,
-            PopupWindow::ProjectSettings => self.project_settings = geom,
-            PopupWindow::BuildBsp => self.build_bsp = geom,
-            PopupWindow::NewMap => self.new_map = geom,
-            PopupWindow::Audit => self.audit = geom,
-            PopupWindow::Animations => self.animations = geom,
+            DialogKind::MapList => self.map_list = geom,
+            DialogKind::Browser => self.browser = geom,
+            DialogKind::Remap => self.remap = geom,
+            DialogKind::Prefs => self.prefs = geom,
+            DialogKind::WallEdit => self.wall_edit = geom,
+            DialogKind::SectorEdit => self.sector_edit = geom,
+            DialogKind::ProjectSettings => self.project_settings = geom,
+            DialogKind::BuildBsp => self.build_bsp = geom,
+            DialogKind::NewMap => self.new_map = geom,
+            DialogKind::Audit => self.audit = geom,
+            DialogKind::Animations => self.animations = geom,
         }
     }
 }
@@ -230,10 +215,15 @@ pub struct EditorPreferences {
     pub popup_windows: PopupWindows,
     pub browser_tree_w: f32,
     pub browser_lump_w: f32,
-    /// Enable macOS vibrancy without discarding its saved opacity.
-    pub window_glass_enabled: bool,
-    /// macOS vibrancy opacity: 0 = full glass, 1 = opaque. No effect elsewhere.
-    pub window_glass_alpha: f32,
+}
+
+/// The appearance preferences, as applied or as Preferences previews them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Look {
+    pub(crate) theme_mode: ThemeMode,
+    pub(crate) light_theme: String,
+    pub(crate) dark_theme: String,
+    pub(crate) sector_gradient: SectorGradient,
 }
 
 impl Default for EditorPreferences {
@@ -259,24 +249,37 @@ impl Default for EditorPreferences {
             preview_hover_delay_ms: 400.0,
             theme_mode: ThemeMode::default(),
             sector_gradient: SectorGradient::default(),
-            light_theme: theme::DEFAULT_LIGHT_THEME.to_owned(),
-            dark_theme: theme::DEFAULT_DARK_THEME.to_owned(),
+            light_theme: Theme::Light.to_string(),
+            dark_theme: Theme::Dark.to_string(),
             recent_projects: Vec::new(),
             popup_windows: PopupWindows::default(),
             browser_tree_w: 240.0,
             browser_lump_w: 200.0,
-            window_glass_enabled: false,
-            window_glass_alpha: 0.0,
         }
     }
 }
 
-/// Returns true when the active appearance is dark.
-pub fn resolve_dark(prefs: &EditorPreferences, os_dark: bool) -> bool {
-    match prefs.theme_mode {
-        ThemeMode::Light => false,
-        ThemeMode::Dark => true,
-        ThemeMode::Auto => os_dark,
+impl EditorPreferences {
+    pub(crate) fn look(&self) -> Look {
+        Look {
+            theme_mode: self.theme_mode,
+            light_theme: self.light_theme.clone(),
+            dark_theme: self.dark_theme.clone(),
+            sector_gradient: self.sector_gradient,
+        }
+    }
+
+    pub(crate) fn set_look(&mut self, look: Look) {
+        let Look {
+            theme_mode,
+            light_theme,
+            dark_theme,
+            sector_gradient,
+        } = look;
+        self.theme_mode = theme_mode;
+        self.light_theme = light_theme;
+        self.dark_theme = dark_theme;
+        self.sector_gradient = sector_gradient;
     }
 }
 
@@ -287,7 +290,8 @@ pub fn push_recent_project(prefs: &mut EditorPreferences, path: &str) {
     prefs.recent_projects.truncate(RECENT_PROJECTS_MAX);
 }
 
-fn prefs_path() -> Option<PathBuf> {
+/// The user's preferences file; `None` where the platform has no config directory.
+pub(crate) fn prefs_path() -> Option<PathBuf> {
     Some(
         dirs::config_dir()?
             .join(CONFIG_APP_DIR)
@@ -296,11 +300,8 @@ fn prefs_path() -> Option<PathBuf> {
 }
 
 /// Loads preferences; missing → defaults, corrupt → defaults + warn + rename old file.
-pub fn load_prefs() -> EditorPreferences {
-    let Some(path) = prefs_path() else {
-        return EditorPreferences::default();
-    };
-    let Ok(text) = fs::read_to_string(&path) else {
+pub fn load_prefs(path: &Path) -> EditorPreferences {
+    let Ok(text) = fs::read_to_string(path) else {
         return EditorPreferences::default();
     };
     match ron::from_str(&text) {
@@ -308,7 +309,7 @@ pub fn load_prefs() -> EditorPreferences {
         Err(e) => {
             log::warn!("{}: unreadable prefs ({e}), using defaults", path.display());
             let old = path.with_extension("ron-old");
-            if let Err(e) = fs::rename(&path, &old) {
+            if let Err(e) = fs::rename(path, &old) {
                 log::warn!("renaming bad prefs to {}: {e}", old.display());
             }
             EditorPreferences::default()
@@ -316,10 +317,7 @@ pub fn load_prefs() -> EditorPreferences {
     }
 }
 
-pub fn save_prefs(prefs: &EditorPreferences) -> io::Result<()> {
-    let Some(path) = prefs_path() else {
-        return Ok(());
-    };
+pub fn save_prefs(path: &Path, prefs: &EditorPreferences) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -328,7 +326,7 @@ pub fn save_prefs(prefs: &EditorPreferences) -> io::Result<()> {
     // Temp + rename: a crash mid-write must not corrupt the prefs file.
     let tmp = path.with_extension("ron.tmp");
     fs::write(&tmp, text)?;
-    fs::rename(&tmp, &path)
+    fs::rename(&tmp, path)
 }
 
 #[cfg(test)]
@@ -343,7 +341,7 @@ mod tests {
             ..Default::default()
         };
         prefs.popup_windows.set(
-            PopupWindow::Browser,
+            DialogKind::Browser,
             WindowGeom {
                 off_x: -40.0,
                 off_y: 12.5,
@@ -386,22 +384,6 @@ mod tests {
             ron::from_str(&stripped).expect("config without popup_windows still parses");
         assert_eq!(back.popup_windows, PopupWindows::default());
         assert_eq!(back, prefs);
-    }
-
-    #[test]
-    fn resolve_dark_follows_mode_then_os() {
-        assert!(!resolve_dark(&EditorPreferences::default(), false));
-        assert!(resolve_dark(&EditorPreferences::default(), true));
-        let light = EditorPreferences {
-            theme_mode: ThemeMode::Light,
-            ..Default::default()
-        };
-        assert!(!resolve_dark(&light, true));
-        let dark = EditorPreferences {
-            theme_mode: ThemeMode::Dark,
-            ..Default::default()
-        };
-        assert!(resolve_dark(&dark, false));
     }
 
     #[test]

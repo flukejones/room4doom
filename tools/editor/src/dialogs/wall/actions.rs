@@ -1,116 +1,277 @@
-//! Wall editor popup: edits write through live; Apply = one undo step, close = revert.
+//! Wall editor edits write through live as the editor's run: Apply or a close request records it as one undo step, Cancel reverts it, and any other history change first records it as its own step.
 
-use crate::app::session::{Damage, EditorSession};
-use crate::boundary::TexSlot;
-use crate::components::types::BandRect;
-use crate::components::types::TexSlot as UiTexSlot;
-use crate::dialogs::asset_picker::actions::{entry_index, texture_entries};
-use crate::dialogs::drafts::DialogDrafts;
-use crate::gfx::{WallBand, render_wall};
-use crate::level_editor::preview::side_bands_tagged;
-use crate::undo::{EditAction, EditSession};
 use editor_core::geom::line_length;
 use editor_core::{EditorMap, LineDef, LineKey, Name8, Sector, SectorKey, SideDef};
+use iced::Size;
+use ui_common::draft::NumberField;
 
-const KEY_UP: &str = "\u{f700}";
-const KEY_DOWN: &str = "\u{f701}";
-const KEY_LEFT: &str = "\u{f702}";
-const KEY_RIGHT: &str = "\u{f703}";
+use super::{BandRect, FIELDS, WallDraft, WallField};
+use crate::app::session::Session;
+use crate::boundary::TexSlot;
+use crate::dialogs::MAP_VALUES;
+use crate::dialogs::asset_picker::actions::{entry_index, texture_entries};
+use crate::gfx::{WallBand, render_wall};
+use crate::level_editor::LevelEditorState;
+use crate::level_editor::preview::side_bands_tagged;
+use crate::level_editor::state::Damage;
+use crate::undo::EditAction;
+
 const NUDGE_STEP: i32 = 1;
 const NUDGE_STEP_SHIFT: i32 = 10;
-
 /// Texel→px scale for the wall elevation.
 const WALL_PX_PER_UNIT: f32 = 2.0;
 /// Fit-box (logical px) for the wall elevation.
 const WALL_FIT_W: f32 = 360.0;
 const WALL_FIT_H: f32 = 460.0;
 
-/// One side's sector heights; the spin row edits the active tab's copy.
-#[derive(Clone, Copy)]
+/// One side's sector heights; the height fields edit the active tab's copy.
+#[derive(Clone, Copy, PartialEq)]
 struct SideHeights {
     sector: SectorKey,
     floor_h: i32,
     ceil_h: i32,
 }
 
-/// Edit session for the double-clicked line: edits write through live; Apply records one undo step, close-without-Apply reverts.
-pub(crate) struct WallEditDraft {
-    document: u64,
-    line: LineKey,
+/// What the editor shows of its line; `length` only tells when the preview must redraw.
+#[derive(Clone, Copy, PartialEq)]
+struct LineState {
     front: SideDef,
     back: Option<SideDef>,
     front_heights: SideHeights,
     back_heights: Option<SideHeights>,
-    selected_slot: TexSlot,
-    session: EditSession,
+    length: f32,
 }
 
-pub(crate) fn open(drafts: &mut DialogDrafts, state: &mut EditorSession, index: i32) -> bool {
-    if !state.ensure_gfx() {
+pub(crate) struct WallEditDraft {
+    document: u64,
+    line: LineKey,
+    state: LineState,
+}
+
+pub(crate) fn open(
+    wall: &mut WallDraft,
+    session: &mut Session,
+    editor: &LevelEditorState,
+    index: i32,
+    ratio: f32,
+) -> bool {
+    if !session.ensure_gfx() {
         return false;
     }
-    let Some((key, front, back, front_sector)) = state.map_editor.map.as_ref().and_then(|m| {
-        let key = m.lines.key_at_slot(index as u32)?;
-        let line = m.lines.get(key)?;
-        Some((key, line.front, line.back, line.front.sector?))
+    let Some((key, state)) = editor.map.as_ref().and_then(|m| {
+        let key = m.lines.key_at_slot(u32::try_from(index).ok()?)?;
+        Some((key, read_line(m, key)?))
     }) else {
         return false;
     };
-    let Some(front_heights) = side_heights(state, front_sector) else {
-        return false;
-    };
-    let back_heights = back
-        .and_then(|b| b.sector)
-        .and_then(|k| side_heights(state, k));
-    let Some(session) = state.map_editor.begin_session() else {
-        return false;
-    };
-    let selected_slot = default_slot_for(state, key, 0);
-    let EditorSession {
+    let Session {
         gfx,
         assets,
         wad_data,
         ..
-    } = state;
-    let textures = texture_entries(
-        gfx.as_mut().expect("ensured"),
-        assets.as_ref().expect("ensured"),
-        wad_data.as_ref().expect("ensured"),
+    } = session;
+    wall.textures = texture_entries(
+        gfx.as_mut().expect("ensured above"),
+        assets.as_ref().expect("ensured above"),
+        wad_data.as_ref().expect("ensured above"),
         "",
     );
-    drafts.wall.line_index = index;
-    drafts.wall.has_back = back.is_some();
-    drafts.wall.side_tab = 0;
-    drafts.wall.textures = textures;
-    drafts.wall.selected_slot = selected_slot.into();
-    drafts.wall_edit = Some(WallEditDraft {
-        document: state.document_generation,
+    wall.back = false;
+    wall.has_back = state.back.is_some();
+    wall.ratio = ratio;
+    wall.selected_slot = default_slot_for(editor, key, false);
+    wall.edit = Some(WallEditDraft {
+        document: session.document_generation,
         line: key,
-        front,
-        back,
-        front_heights,
-        back_heights,
-        selected_slot,
-        session,
+        state,
     });
-    render(drafts, state);
-    push_heights(drafts);
-    scroll_to_selected(drafts);
+    show(wall, session, editor);
     true
 }
 
-pub(crate) fn close(drafts: &mut DialogDrafts, state: &mut EditorSession) -> Damage {
-    drafts.wall_edit.take().map_or(Damage::None, |draft| {
-        if draft.document == state.document_generation {
-            state.map_editor.cancel_session(draft.session)
-        } else {
-            Damage::None
-        }
+pub(crate) fn cancel(
+    wall: &mut WallDraft,
+    session: &Session,
+    editor: &mut LevelEditorState,
+) -> Damage {
+    match wall.edit.take() {
+        Some(draft) if draft.document == session.document_generation => editor.cancel_run(),
+        Some(_) | None => Damage::None,
+    }
+}
+
+pub(crate) fn apply(
+    wall: &mut WallDraft,
+    session: &mut Session,
+    editor: &mut LevelEditorState,
+) -> Damage {
+    let damage = write_through(wall, session, editor);
+    if wall
+        .edit
+        .take()
+        .is_some_and(|draft| draft.document == session.document_generation)
+    {
+        editor.commit_run();
+    }
+    damage
+}
+
+/// Take up the line as the map now holds it; `false` once it or its front sector is gone.
+pub(crate) fn reread(
+    wall: &mut WallDraft,
+    session: &mut Session,
+    editor: &LevelEditorState,
+) -> bool {
+    let Some(draft) = &mut wall.edit else {
+        return true;
+    };
+    if draft.document != session.document_generation {
+        return true;
+    }
+    let Some(state) = editor.map.as_ref().and_then(|m| read_line(m, draft.line)) else {
+        return false;
+    };
+    if state == draft.state {
+        return true;
+    }
+    draft.state = state;
+    let line = draft.line;
+    wall.has_back = state.back.is_some();
+    if wall.back && !wall.has_back {
+        wall.back = false;
+        wall.selected_slot = default_slot_for(editor, line, false);
+    }
+    show(wall, session, editor);
+    true
+}
+
+fn show(wall: &mut WallDraft, session: &mut Session, editor: &LevelEditorState) {
+    render(wall, session, editor);
+    show_heights(wall);
+    show_offsets(wall);
+    scroll_to_selected(wall);
+}
+
+pub(crate) fn commit(
+    wall: &mut WallDraft,
+    session: &mut Session,
+    editor: &mut LevelEditorState,
+) -> Damage {
+    let mut changed = false;
+    for field in FIELDS {
+        let value = wall.fields.get_mut(field).commit();
+        changed |= set(wall, field, value);
+    }
+    if changed {
+        write_through(wall, session, editor)
+    } else {
+        Damage::None
+    }
+}
+
+/// The other fields keep their typed text.
+pub(crate) fn step(
+    wall: &mut WallDraft,
+    session: &mut Session,
+    editor: &mut LevelEditorState,
+    field: WallField,
+    delta: i32,
+) -> Damage {
+    let value = wall.fields.get_mut(field).step(delta);
+    if set(wall, field, value) {
+        write_through(wall, session, editor)
+    } else {
+        Damage::None
+    }
+}
+
+pub(crate) fn side_changed(
+    wall: &mut WallDraft,
+    session: &mut Session,
+    editor: &LevelEditorState,
+    back: bool,
+) {
+    wall.back = back;
+    if let Some(draft) = &wall.edit {
+        wall.selected_slot = default_slot_for(editor, draft.line, back);
+    }
+    show(wall, session, editor);
+}
+
+pub(crate) fn select_band(wall: &mut WallDraft, slot: TexSlot) {
+    wall.selected_slot = slot;
+    scroll_to_selected(wall);
+    show_offsets(wall);
+}
+
+pub(crate) fn pick_texture(
+    wall: &mut WallDraft,
+    session: &mut Session,
+    editor: &mut LevelEditorState,
+    index: usize,
+) -> Damage {
+    let Some(entry) = wall.textures.get(index) else {
+        return Damage::None;
+    };
+    let texture = Name8::from_dwd_field(entry.name.trim()).unwrap_or(Name8::EMPTY);
+    let slot = wall.selected_slot;
+    if let Some(draft) = &mut wall.edit {
+        set_slot_tex(draft, slot, texture);
+    }
+    let damage = write_through(wall, session, editor);
+    scroll_to_selected(wall);
+    damage
+}
+
+pub(crate) fn nudge(
+    wall: &mut WallDraft,
+    session: &mut Session,
+    editor: &mut LevelEditorState,
+    x: i32,
+    y: i32,
+    coarse: bool,
+) -> Damage {
+    let step = if coarse { NUDGE_STEP_SHIFT } else { NUDGE_STEP };
+    let slot = wall.selected_slot;
+    if let Some(side) = wall
+        .edit
+        .as_mut()
+        .and_then(|draft| offset_side_mut(draft, slot))
+    {
+        side.x_offset = side.x_offset.saturating_add(x * step);
+        side.y_offset = side.y_offset.saturating_add(y * step);
+    }
+    let damage = write_through(wall, session, editor);
+    show_offsets(wall);
+    damage
+}
+
+pub(crate) fn rescale(
+    wall: &mut WallDraft,
+    session: &mut Session,
+    editor: &LevelEditorState,
+    ratio: f32,
+) {
+    wall.ratio = ratio;
+    render(wall, session, editor);
+}
+
+fn read_line(map: &EditorMap, key: LineKey) -> Option<LineState> {
+    let line = map.lines.get(key)?;
+    Some(LineState {
+        front: line.front,
+        back: line.back,
+        front_heights: side_heights(map, line.front.sector?)?,
+        back_heights: line
+            .back
+            .and_then(|b| b.sector)
+            .and_then(|k| side_heights(map, k)),
+        length: line_length(map, line).unwrap_or(0.),
     })
 }
 
-fn side_heights(state: &EditorSession, sector: SectorKey) -> Option<SideHeights> {
-    let s = state.map_editor.map.as_ref()?.sectors.get(sector)?;
+fn side_heights(map: &EditorMap, sector: SectorKey) -> Option<SideHeights> {
+    let s = map.sectors.get(sector)?;
     Some(SideHeights {
         sector,
         floor_h: s.floor_height,
@@ -118,274 +279,9 @@ fn side_heights(state: &EditorSession, sector: SectorKey) -> Option<SideHeights>
     })
 }
 
-fn push_heights(drafts: &mut DialogDrafts) {
-    let Some(draft) = drafts.wall_edit.as_ref() else {
-        return;
-    };
-    let heights = if drafts.wall.side_tab == 0 {
-        Some(draft.front_heights)
-    } else {
-        draft.back_heights
-    };
-    if let Some(h) = heights {
-        drafts.wall.floor_h = h.floor_h;
-        drafts.wall.ceil_h = h.ceil_h;
-    }
-}
-
-fn write_through(drafts: &mut DialogDrafts, state: &mut EditorSession) -> Damage {
-    let Some(draft) = drafts.wall_edit.as_ref() else {
-        return Damage::None;
-    };
-    if draft.document != state.document_generation {
-        return Damage::None;
-    }
-    let Some(line) = state
-        .map_editor
-        .map
-        .as_ref()
-        .and_then(|m| draft_line(m, draft))
-    else {
-        return Damage::None;
-    };
-    let heights = [Some(draft.front_heights), draft.back_heights];
-    let mut damage = state.map_editor.set_line(draft.line, line);
-    for h in heights.into_iter().flatten() {
-        let old = state
-            .map_editor
-            .map
-            .as_ref()
-            .and_then(|m| m.sectors.get(h.sector))
-            .copied();
-        if let Some(old) = old {
-            damage = damage.combine(state.map_editor.set_sector(
-                h.sector,
-                Sector {
-                    floor_height: h.floor_h,
-                    ceil_height: h.ceil_h,
-                    ..old
-                },
-            ));
-        }
-    }
-    render(drafts, state);
-    damage
-}
-
-fn draft_line(map: &EditorMap, draft: &WallEditDraft) -> Option<LineDef> {
-    let l = map.lines.get(draft.line)?;
-    Some(LineDef {
-        front: draft.front,
-        back: draft.back,
-        ..*l
-    })
-}
-
-fn render(drafts: &mut DialogDrafts, state: &EditorSession) {
-    let Some(draft) = drafts.wall_edit.as_ref() else {
-        return;
-    };
-    let is_front = drafts.wall.side_tab == 0;
-    let Some(map) = state.map_editor.map.as_ref() else {
-        return;
-    };
-    let Some(line) = map.lines.get(draft.line) else {
-        return;
-    };
-    let side = if is_front {
-        draft.front
-    } else {
-        match draft.back {
-            Some(b) => b,
-            None => return,
-        }
-    };
-    let bands = draft_bands(map, draft, &side, is_front);
-    let width_world = line_length(map, line).unwrap_or(0.);
-    let total: f32 = bands.iter().map(|(_, b)| b.height).sum();
-    if width_world <= 0. || total <= 0. {
-        drafts.wall.wall_w = 0.;
-        drafts.wall.wall_h = 0.;
-        drafts.wall.bands = Vec::<BandRect>::new();
-    } else {
-        let px = (WALL_FIT_W / width_world)
-            .min(WALL_FIT_H / total)
-            .min(WALL_PX_PER_UNIT);
-        let plain: Vec<WallBand> = bands
-            .iter()
-            .map(|(_, b)| WallBand {
-                tex: b.tex,
-                height: b.height,
-                masked: b.masked,
-            })
-            .collect();
-        if let Some(image) = render_wall(
-            state.assets.as_ref().expect("open ensured assets"),
-            &plain,
-            width_world,
-            px * drafts.pixel_ratio,
-        ) {
-            drafts.wall.wall_img = image;
-        }
-        drafts.wall.wall_w = width_world * px;
-        drafts.wall.wall_h = total * px;
-        drafts.wall.bands = band_rects(&bands, px);
-    }
-    push_offsets(drafts);
-}
-
-fn push_offsets(drafts: &mut DialogDrafts) {
-    if let Some(draft) = &drafts.wall_edit {
-        let side = offset_side(draft);
-        drafts.wall.xoff = side.x_offset;
-        drafts.wall.yoff = side.y_offset;
-    }
-}
-
-fn scroll_to_selected(drafts: &mut DialogDrafts) {
-    if let Some(draft) = &drafts.wall_edit {
-        drafts.wall.active_index = entry_index(
-            drafts.wall.textures.iter().map(|e| &e.name),
-            slot_tex(draft).to_dwd_field(),
-        );
-    }
-}
-
-pub(crate) fn side_changed(drafts: &mut DialogDrafts, state: &EditorSession) {
-    if let Some(draft) = &mut drafts.wall_edit {
-        draft.selected_slot = default_slot_for(state, draft.line, drafts.wall.side_tab);
-        drafts.wall.selected_slot = draft.selected_slot.into();
-    }
-    render(drafts, state);
-    push_heights(drafts);
-    scroll_to_selected(drafts);
-}
-
-pub(crate) fn select_band(drafts: &mut DialogDrafts, slot: UiTexSlot) {
-    if let Some(draft) = &mut drafts.wall_edit {
-        draft.selected_slot = slot.into();
-    }
-    drafts.wall.selected_slot = slot;
-    scroll_to_selected(drafts);
-    push_offsets(drafts);
-}
-
-pub(crate) fn pick_texture(
-    drafts: &mut DialogDrafts,
-    state: &mut EditorSession,
-    name: &str,
-) -> Damage {
-    if let Some(draft) = &mut drafts.wall_edit {
-        set_slot_tex(
-            draft,
-            Name8::from_dwd_field(name.trim()).unwrap_or(Name8::EMPTY),
-        );
-    }
-    let damage = write_through(drafts, state);
-    scroll_to_selected(drafts);
-    damage
-}
-
-pub(crate) fn height_changed(drafts: &mut DialogDrafts, state: &mut EditorSession) -> Damage {
-    if let Some(draft) = &mut drafts.wall_edit {
-        let h = if drafts.wall.side_tab == 0 {
-            Some(&mut draft.front_heights)
-        } else {
-            draft.back_heights.as_mut()
-        };
-        if let Some(h) = h {
-            h.floor_h = drafts.wall.floor_h;
-            h.ceil_h = drafts.wall.ceil_h;
-        }
-    }
-    write_through(drafts, state)
-}
-
-pub(crate) fn offset_changed(drafts: &mut DialogDrafts, state: &mut EditorSession) -> Damage {
-    if let Some(side) = drafts.wall_edit.as_mut().and_then(offset_side_mut) {
-        side.x_offset = drafts.wall.xoff;
-        side.y_offset = drafts.wall.yoff;
-    }
-    write_through(drafts, state)
-}
-
-pub(crate) fn key(
-    drafts: &mut DialogDrafts,
-    state: &mut EditorSession,
-    key: &str,
-    shift: bool,
-) -> Damage {
-    let step = if shift { NUDGE_STEP_SHIFT } else { NUDGE_STEP };
-    let (dx, dy) = match key {
-        KEY_LEFT => (-step, 0),
-        KEY_RIGHT => (step, 0),
-        KEY_UP => (0, -step),
-        KEY_DOWN => (0, step),
-        _ => return Damage::None,
-    };
-    if let Some(side) = drafts.wall_edit.as_mut().and_then(offset_side_mut) {
-        side.x_offset += dx;
-        side.y_offset += dy;
-    }
-    write_through(drafts, state)
-}
-
-pub(crate) fn apply(drafts: &mut DialogDrafts, state: &mut EditorSession) -> Damage {
-    let damage = write_through(drafts, state);
-    if let Some(draft) = drafts.wall_edit.take()
-        && draft.document == state.document_generation
-    {
-        state
-            .map_editor
-            .commit_session(EditAction::EditLine, draft.session);
-    }
-    damage
-}
-
-/// Band hit-rects in logical px, top to bottom.
-fn band_rects(bands: &[(TexSlot, WallBand)], px: f32) -> Vec<BandRect> {
-    let mut rects = Vec::with_capacity(bands.len());
-    let mut y = 0.0f32;
-    for (slot, band) in bands {
-        let h = band.height * px;
-        rects.push(BandRect {
-            y,
-            h,
-            slot: (*slot).into(),
-        });
-        y += h;
-    }
-    rects
-}
-
-/// Side owning the selected band: Front* slots -> front, else back.
-fn offset_side(draft: &WallEditDraft) -> SideDef {
-    if is_front_slot(draft.selected_slot) {
-        draft.front
-    } else {
-        draft.back.unwrap_or(draft.front)
-    }
-}
-
-fn offset_side_mut(draft: &mut WallEditDraft) -> Option<&mut SideDef> {
-    if is_front_slot(draft.selected_slot) {
-        Some(&mut draft.front)
-    } else {
-        draft.back.as_mut()
-    }
-}
-
-fn is_front_slot(slot: TexSlot) -> bool {
-    matches!(
-        slot,
-        TexSlot::FrontTop | TexSlot::FrontMid | TexSlot::FrontBottom
-    )
-}
-
-fn default_slot_for(state: &EditorSession, line: LineKey, side_tab: i32) -> TexSlot {
-    let is_front = side_tab == 0;
-    let bands = state
-        .map_editor
+fn default_slot_for(editor: &LevelEditorState, line: LineKey, back: bool) -> TexSlot {
+    let is_front = !back;
+    let bands = editor
         .map
         .as_ref()
         .and_then(|m| {
@@ -401,33 +297,236 @@ fn default_slot_for(state: &EditorSession, line: LineKey, side_tab: i32) -> TexS
             Some(side_bands_tagged(own, other, &side, is_front))
         })
         .unwrap_or_default();
-    bands.first().map(|(slot, _)| *slot).unwrap_or(if is_front {
+    let fallback = if is_front {
         TexSlot::FrontMid
     } else {
         TexSlot::BackMid
+    };
+    bands.first().map_or(fallback, |(slot, _)| *slot)
+}
+
+fn render(wall: &mut WallDraft, session: &mut Session, editor: &LevelEditorState) {
+    let Some(draft) = wall.edit.as_ref() else {
+        return;
+    };
+    let Some(map) = editor.map.as_ref() else {
+        return;
+    };
+    let Some(line) = map.lines.get(draft.line) else {
+        return;
+    };
+    let side = if wall.back {
+        match draft.state.back {
+            Some(b) => b,
+            None => return,
+        }
+    } else {
+        draft.state.front
+    };
+    let bands = draft_bands(map, draft, &side, !wall.back);
+    let width_world = line_length(map, line).unwrap_or(0.);
+    let total: f32 = bands.iter().map(|(_, b)| b.height).sum();
+    if width_world <= 0. || total <= 0. {
+        wall.image = None;
+        wall.size = Size::ZERO;
+        wall.bands.clear();
+        return;
+    }
+    let px = (WALL_FIT_W / width_world)
+        .min(WALL_FIT_H / total)
+        .min(WALL_PX_PER_UNIT);
+    let names: Vec<Name8> = bands.iter().filter_map(|(_, b)| b.tex).collect();
+    let plain: Vec<WallBand> = bands
+        .iter()
+        .map(|(_, b)| WallBand {
+            tex: b.tex,
+            height: b.height,
+            masked: b.masked,
+        })
+        .collect();
+    let Session {
+        assets,
+        wad_data,
+        ..
+    } = session;
+    if let (Some(assets), Some(wad)) = (assets.as_mut(), wad_data.as_ref()) {
+        assets.ensure_composed(&names, wad);
+        wall.image = render_wall(assets, &plain, width_world, px * wall.ratio);
+    }
+    wall.size = Size::new(width_world * px, total * px);
+    wall.bands = band_rects(&bands, px);
+}
+
+fn heights(draft: &WallEditDraft, back: bool) -> Option<SideHeights> {
+    if back {
+        draft.state.back_heights
+    } else {
+        Some(draft.state.front_heights)
+    }
+}
+
+fn heights_mut(draft: &mut WallEditDraft, back: bool) -> Option<&mut SideHeights> {
+    if back {
+        draft.state.back_heights.as_mut()
+    } else {
+        Some(&mut draft.state.front_heights)
+    }
+}
+
+fn show_heights(wall: &mut WallDraft) {
+    if let Some(h) = wall
+        .edit
+        .as_ref()
+        .and_then(|draft| heights(draft, wall.back))
+    {
+        wall.fields.floor = NumberField::new(h.floor_h, MAP_VALUES);
+        wall.fields.ceiling = NumberField::new(h.ceil_h, MAP_VALUES);
+    }
+}
+
+fn show_offsets(wall: &mut WallDraft) {
+    if let Some(draft) = &wall.edit {
+        let side = offset_side(draft, wall.selected_slot);
+        wall.fields.offset_x = NumberField::new(side.x_offset, MAP_VALUES);
+        wall.fields.offset_y = NumberField::new(side.y_offset, MAP_VALUES);
+    }
+}
+
+fn scroll_to_selected(wall: &mut WallDraft) {
+    if let Some(draft) = &wall.edit {
+        let texture = slot_tex(draft, wall.selected_slot);
+        wall.active_index = entry_index(
+            wall.textures.iter().map(|e| &e.name),
+            texture.to_dwd_field(),
+        );
+    }
+}
+
+/// Put `value` where `field` shows it; `false` when it is already there or the side has none.
+fn set(wall: &mut WallDraft, field: WallField, value: i32) -> bool {
+    let (back, slot) = (wall.back, wall.selected_slot);
+    let Some(draft) = wall.edit.as_mut() else {
+        return false;
+    };
+    let target = match field {
+        WallField::OffsetX => offset_side_mut(draft, slot).map(|side| &mut side.x_offset),
+        WallField::OffsetY => offset_side_mut(draft, slot).map(|side| &mut side.y_offset),
+        WallField::Floor => heights_mut(draft, back).map(|h| &mut h.floor_h),
+        WallField::Ceiling => heights_mut(draft, back).map(|h| &mut h.ceil_h),
+    };
+    match target {
+        Some(target) if *target != value => {
+            *target = value;
+            true
+        }
+        _ => false,
+    }
+}
+
+fn write_through(
+    wall: &mut WallDraft,
+    session: &mut Session,
+    editor: &mut LevelEditorState,
+) -> Damage {
+    let Some(draft) = wall.edit.as_ref() else {
+        return Damage::None;
+    };
+    let Some(map) = editor.map.as_ref() else {
+        return Damage::None;
+    };
+    let current = read_line(map, draft.line);
+    let line = draft_line(map, draft);
+    let (Some(line), Some(current)) = (line, current) else {
+        return Damage::None;
+    };
+    if draft.document != session.document_generation || current == draft.state {
+        return Damage::None;
+    }
+    editor.begin_run(EditAction::EditLine);
+    let heights = [Some(draft.state.front_heights), draft.state.back_heights];
+    let mut damage = editor.set_line(draft.line, line);
+    for h in heights.into_iter().flatten() {
+        let old = editor
+            .map
+            .as_ref()
+            .and_then(|m| m.sectors.get(h.sector))
+            .copied();
+        if let Some(old) = old {
+            damage = damage.combine(editor.set_sector(
+                h.sector,
+                Sector {
+                    floor_height: h.floor_h,
+                    ceil_height: h.ceil_h,
+                    ..old
+                },
+            ));
+        }
+    }
+    render(wall, session, editor);
+    damage
+}
+
+fn draft_line(map: &EditorMap, draft: &WallEditDraft) -> Option<LineDef> {
+    let l = map.lines.get(draft.line)?;
+    Some(LineDef {
+        front: draft.state.front,
+        back: draft.state.back,
+        ..*l
     })
 }
 
-fn slot_tex(draft: &WallEditDraft) -> Name8 {
-    let side = match draft.selected_slot {
-        TexSlot::FrontTop | TexSlot::FrontMid | TexSlot::FrontBottom => draft.front,
-        _ => draft.back.unwrap_or(draft.front),
-    };
-    match draft.selected_slot {
+/// Band hit-rects in logical px, top to bottom.
+fn band_rects(bands: &[(TexSlot, WallBand)], px: f32) -> Vec<BandRect> {
+    let mut rects = Vec::with_capacity(bands.len());
+    let mut y = 0.0f32;
+    for (slot, band) in bands {
+        let h = band.height * px;
+        rects.push(BandRect {
+            y,
+            h,
+            slot: *slot,
+        });
+        y += h;
+    }
+    rects
+}
+
+/// Side owning the selected band: Front* slots -> front, else back.
+fn offset_side(draft: &WallEditDraft, slot: TexSlot) -> SideDef {
+    if is_front_slot(slot) {
+        draft.state.front
+    } else {
+        draft.state.back.unwrap_or(draft.state.front)
+    }
+}
+
+fn offset_side_mut(draft: &mut WallEditDraft, slot: TexSlot) -> Option<&mut SideDef> {
+    if is_front_slot(slot) {
+        Some(&mut draft.state.front)
+    } else {
+        draft.state.back.as_mut()
+    }
+}
+
+fn is_front_slot(slot: TexSlot) -> bool {
+    matches!(
+        slot,
+        TexSlot::FrontTop | TexSlot::FrontMid | TexSlot::FrontBottom
+    )
+}
+
+fn slot_tex(draft: &WallEditDraft, slot: TexSlot) -> Name8 {
+    let side = offset_side(draft, slot);
+    match slot {
         TexSlot::FrontTop | TexSlot::BackTop => side.top_tex,
         TexSlot::FrontMid | TexSlot::BackMid => side.middle_tex,
         TexSlot::FrontBottom | TexSlot::BackBottom => side.bottom_tex,
     }
 }
 
-fn set_slot_tex(draft: &mut WallEditDraft, tex: Name8) {
-    let slot = draft.selected_slot;
-    let side = match slot {
-        TexSlot::FrontTop | TexSlot::FrontMid | TexSlot::FrontBottom => &mut draft.front,
-        _ => match draft.back.as_mut() {
-            Some(b) => b,
-            None => return,
-        },
+fn set_slot_tex(draft: &mut WallEditDraft, slot: TexSlot, tex: Name8) {
+    let Some(side) = offset_side_mut(draft, slot) else {
+        return;
     };
     match slot {
         TexSlot::FrontTop | TexSlot::BackTop => side.top_tex = tex,
@@ -444,9 +543,9 @@ fn draft_bands(
     is_front: bool,
 ) -> Vec<(TexSlot, WallBand)> {
     let other_sector_idx = if is_front {
-        draft.back.and_then(|b| b.sector)
+        draft.state.back.and_then(|b| b.sector)
     } else {
-        draft.front.sector
+        draft.state.front.sector
     };
     let Some(own) = side.sector.and_then(|k| map.sectors.get(k)) else {
         return Vec::new();
@@ -457,70 +556,66 @@ fn draft_bands(
 
 #[cfg(test)]
 mod tests {
+    use editor_core::import_wad_map;
+    use wad::WadData;
+
     use super::*;
-    use crate::level_editor::LevelEditorState;
-    use editor_core::ArenaKey as _;
+    use crate::app::preferences::EditorPreferences;
+    use crate::dialogs::tests::{one_sided_line, x_offset};
+
+    fn type_offset(
+        wall: &mut WallDraft,
+        session: &mut Session,
+        editor: &mut LevelEditorState,
+        value: i32,
+    ) {
+        wall.fields
+            .get_mut(WallField::OffsetX)
+            .input(value.to_string());
+        commit(wall, session, editor);
+    }
 
     #[test]
     fn wall_popup_cancel_reverts_and_apply_records_one_undo_step() {
         let iwad = test_utils::doom1_wad_path();
-        let wad = wad::WadData::new(&iwad);
-        let original = editor_core::import_wad_map(&wad, "E1M1").unwrap();
-        let (line, offset) = original
-            .lines
-            .iter()
-            .find(|(_, line)| line.back.is_none() && line.front.sector.is_some())
-            .map(|(key, line)| (key, line.front.x_offset))
-            .unwrap();
-        let slot = i32::try_from(line.slot()).unwrap();
-        let mut app = LevelEditorState::new();
-        app.load_map(original.clone(), "E1M1");
-        let mut state = EditorSession::new(app, Some(iwad), Default::default());
-        let mut drafts = DialogDrafts {
-            pixel_ratio: 1.,
-            ..Default::default()
-        };
+        let wad = WadData::new(&iwad);
+        let original = import_wad_map(&wad, "E1M1").expect("E1M1 imports from doom1.wad");
+        let mut editor = LevelEditorState::new();
+        editor.load_map(original.clone(), "E1M1");
+        let (line, offset, slot) = one_sided_line(&editor);
+        let mut session = Session::new(Some(iwad), EditorPreferences::default());
+        let mut wall = WallDraft::default();
 
-        assert!(open(&mut drafts, &mut state, slot));
-        drafts.wall.xoff = offset + 4;
-        offset_changed(&mut drafts, &mut state);
+        assert!(open(&mut wall, &mut session, &editor, slot, 1.));
+        type_offset(&mut wall, &mut session, &mut editor, offset + 4);
         assert_eq!(
-            state.map_editor.map.as_ref().unwrap().lines[line]
-                .front
-                .x_offset,
-            offset + 4
+            x_offset(&editor, line),
+            offset + 4,
+            "a committed field writes through"
         );
-        close(&mut drafts, &mut state);
-        assert_eq!(state.map_editor.map.as_ref().unwrap(), &original);
-        assert_eq!(state.map_editor.undo(), Damage::None);
+        cancel(&mut wall, &session, &mut editor);
+        assert_eq!(editor.map.as_ref(), Some(&original));
+        assert_eq!(editor.undo(), Damage::None);
 
-        assert!(open(&mut drafts, &mut state, slot));
+        assert!(open(&mut wall, &mut session, &editor, slot, 1.));
         for delta in [4, 8] {
-            drafts.wall.xoff = offset + delta;
-            offset_changed(&mut drafts, &mut state);
+            type_offset(&mut wall, &mut session, &mut editor, offset + delta);
         }
-        apply(&mut drafts, &mut state);
-        close(&mut drafts, &mut state);
-        assert_eq!(
-            state.map_editor.map.as_ref().unwrap().lines[line]
-                .front
-                .x_offset,
-            offset + 8
-        );
-        assert_eq!(state.map_editor.undo(), Damage::Edited);
-        assert_eq!(state.map_editor.map.as_ref().unwrap(), &original);
-        assert_eq!(state.map_editor.undo(), Damage::None);
+        apply(&mut wall, &mut session, &mut editor);
+        cancel(&mut wall, &session, &mut editor);
+        assert_eq!(x_offset(&editor, line), offset + 8);
+        assert_eq!(editor.undo(), Damage::Edited);
+        assert_eq!(editor.map.as_ref(), Some(&original));
+        assert_eq!(editor.undo(), Damage::None);
 
-        assert!(open(&mut drafts, &mut state, slot));
-        drafts.wall.xoff = offset + 12;
-        offset_changed(&mut drafts, &mut state);
-        let replacement = editor_core::import_wad_map(&wad, "E1M2").unwrap();
-        state.map_editor.load_map(replacement.clone(), "E1M2");
-        state.reset_map();
-        drafts.wall.xoff = offset + 16;
-        offset_changed(&mut drafts, &mut state);
-        close(&mut drafts, &mut state);
-        assert_eq!(state.map_editor.map.as_ref().unwrap(), &replacement);
-        assert_eq!(state.map_editor.undo(), Damage::None);
+        assert!(open(&mut wall, &mut session, &editor, slot, 1.));
+        type_offset(&mut wall, &mut session, &mut editor, offset + 12);
+        let replacement = import_wad_map(&wad, "E1M2").expect("E1M2 imports from doom1.wad");
+        editor.load_map(replacement.clone(), "E1M2");
+        session.reset_map();
+        type_offset(&mut wall, &mut session, &mut editor, offset + 16);
+        cancel(&mut wall, &session, &mut editor);
+        assert_eq!(editor.map.as_ref(), Some(&replacement));
+        assert_eq!(editor.undo(), Damage::None);
     }
 }

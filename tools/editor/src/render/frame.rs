@@ -1,4 +1,4 @@
-//! CPU geometry stage: builds a [`MapFrame`] (vertex buffers) from the map + view state. Geometry is in map world units (Y-up); lines, markers, and ticks carry a device-pixel size, the VS expands them to constant screen size so zoom is camera-only.
+//! CPU geometry stage: writes the map's instance and storage layers into a [`MapScene`] from the map + view state. Geometry is in map world units (Y-up); lines, markers, and ticks carry a device-pixel size, the VS expands them to constant screen size so zoom is camera-only.
 
 use std::collections::HashMap;
 
@@ -7,20 +7,22 @@ use colorous::Gradient;
 use editor_core::{
     ArenaKey as _, EditorMap, LineKey, Name8, Sector, SectorKey, Thing, ThingKey, VertKey,
 };
+use ui_common::appearance::CanvasColors;
 
 use crate::level_editor::transform::TransformHandles;
 use crate::render::atlas::AtlasMaps;
+use crate::render::cache::MapLinks;
 use crate::render::editor_camera::CameraMode;
-use crate::render::frame3d::{SurfaceSlots, build_surface, wall_bands};
+use crate::render::frame3d::{SurfaceKey, build_surface, wall_bands};
 use crate::render::input::{Overlay, SectorFill, SelItem, Selection};
+use crate::render::paged::PagedVec;
+use crate::render::scene::{
+    GridStyle, LineInst, MapScene, MarkerInst, Sector3D, SectorAttr, ThingInst,
+};
+use crate::render::spans::{SpanRecord, SpanTable};
 use crate::render::sprites::ThingSpriteCache;
-use crate::render::style::{
-    CanvasStyle, Color, MIN_GRID_SPACING_PX, NORMAL_TICK_PX, TILE_GRID, VERTEX_DRAW_PX,
-};
+use crate::render::style::{MIN_GRID_SPACING_PX, NORMAL_TICK_PX, TILE_GRID, VERTEX_DRAW_PX};
 use crate::render::triangulate::SectorTris;
-use crate::render::wgpu::{
-    GridStyle, LineInst, MapFrame, MarkerInst, Sector3D, SectorAttr, ThingInst,
-};
 use crate::render::{FNV_OFFSET, fnv_fold};
 
 const LINE_THICKNESS_PX: f32 = 2.0;
@@ -39,6 +41,13 @@ const FALLBACK_THING_HALF_EXTENT: f32 = 20.0;
 /// Flat-tile sentinels: `NONE` = no flat (discard); `MISSING` = unresolved (magenta), injected into the shader.
 const FLAT_TILE_NONE: [f32; 2] = [-1.0, -1.0];
 pub(crate) const FLAT_TILE_MISSING: [f32; 2] = [-2.0, -2.0];
+
+/// Key of one wire span: a line's band outlines or a vertex's merged posts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WireKey {
+    Line(LineKey),
+    Post(VertKey),
+}
 
 /// World [half-width, half-height] a thing draws at (sprite-pixel scaled, aspect kept); pick and render share it. Sprite-less kinds use a `radius` square.
 #[expect(
@@ -67,20 +76,18 @@ pub struct FrameInput<'a> {
     pub tris: &'a SectorTris,
     /// Device/logical pixel ratio (HiDPI). Multiplied into screen-px sizes.
     pub pixel_ratio: f32,
-    pub style: &'a CanvasStyle,
+    pub colours: &'a CanvasColors,
     pub selection: &'a Selection,
-    pub grid: i32,
     pub fill: SectorFill,
     pub selected_sectors: &'a [SectorKey],
     pub thing_visible: &'a dyn Fn(&Thing) -> bool,
     /// Per thing kind; shared with pick.
     pub thing_extents: &'a HashMap<i32, [f32; 2]>,
-    pub thing_colors: &'a HashMap<i32, Color>,
+    pub thing_colors: &'a HashMap<i32, [u8; 4]>,
     pub atlas: &'a AtlasMaps,
     pub thing_radius: &'a dyn Fn(i32) -> f32,
     pub sector_gradient: Gradient,
     pub highlight_unenclosed: bool,
-    pub mode: CameraMode,
     pub grid_z: f32,
     /// Per-vertex floor Z; read only in wireframe fill, other modes ride `grid_z`.
     pub vert_z: &'a [f32],
@@ -95,69 +102,123 @@ pub struct SpriteSlot {
     pub v1: f32,
 }
 
-/// Whole-map geometry + span table: uploaded once on load, patched per slot/span thereafter.
-pub fn build_map_geometry(input: &FrameInput<'_>) -> (MapFrame, SurfaceSlots) {
-    let mut frame = MapFrame {
-        sector_attrs: build_sector_attrs(input),
-        sector3d: build_sector_3d(input),
-        ..Default::default()
-    };
-    let (mesh, slots) = build_surface(input.map, input.tris, &input.atlas.wall_rects);
-    frame.surface3d = mesh;
-    draw_lines(input, &mut frame);
-    if input.fill == SectorFill::None {
-        frame.wire = build_wire(input);
+impl SpanRecord for LineInst {
+    const STRIDE: u32 = 1;
+
+    /// Zero width and alpha: draws nothing.
+    fn tombstone() -> Self {
+        Self::default()
     }
-    draw_vertices(input, &mut frame);
-    draw_things(input, &mut frame);
-    (frame, slots)
+
+    /// Repeating an instance would draw it twice.
+    fn pad(_: &Self) -> Self {
+        Self::default()
+    }
 }
 
-/// None-mode wireframe extras: band outlines + merged posts; rebuilt wholesale (posts span lines).
-pub fn build_wire(input: &FrameInput<'_>) -> Vec<LineInst> {
-    let map = input.map;
-    let rects = &input.atlas.wall_rects;
-    let mut wire = Vec::new();
+/// Whole-map layers + span tables: written once on load, patched per slot/span thereafter.
+pub(crate) fn build_map_geometry(
+    input: &FrameInput<'_>,
+    links: &MapLinks,
+    scene: &mut MapScene,
+) -> (SpanTable<SurfaceKey>, SpanTable<WireKey>) {
+    let (mesh, surface_slots) = build_surface(input.map, input.tris, &input.atlas.wall_rects);
+    scene.surface = mesh;
+    scene.sector_attr = PagedVec::from_vec(build_sector_attrs(input));
+    scene.sector_3d = PagedVec::from_vec(build_sector_3d(input));
+    let (lines, normals) = build_line_instances(input);
+    scene.lines = PagedVec::from_vec(lines);
+    scene.normals = PagedVec::from_vec(normals);
+    let wire_slots = if input.fill == SectorFill::None {
+        let (wire, slots) = build_wire(input, links);
+        scene.wire = wire;
+        slots
+    } else {
+        scene.wire = PagedVec::new();
+        SpanTable::default()
+    };
+    scene.verts = PagedVec::from_vec(build_vert_instances(input));
+    scene.things = PagedVec::from_vec(build_thing_instances(input));
+    (surface_slots, wire_slots)
+}
 
-    let mut posts: HashMap<VertKey, Vec<(f32, f32)>> = HashMap::new();
-    let mut colour: HashMap<VertKey, ([f32; 4], bool)> = HashMap::new();
-    let default_colour = rgba_f32(input.style.one_sided);
-    let selected = rgba_f32(input.style.selected);
+/// None-fill wireframe extras: every line's band outlines, then every vertex's merged posts, a span each; `links` indexes `input.map`.
+pub(crate) fn build_wire(
+    input: &FrameInput<'_>,
+    links: &MapLinks,
+) -> (PagedVec<LineInst>, SpanTable<WireKey>) {
+    let mut wire = PagedVec::new();
+    let mut slots = SpanTable::default();
+    for key in input.map.lines.keys() {
+        slots.update(&mut wire, WireKey::Line(key), wire_outlines(input, key));
+    }
+    for key in input.map.vertices.keys() {
+        slots.update(&mut wire, WireKey::Post(key), wire_posts(input, links, key));
+    }
+    (wire, slots)
+}
 
-    for (key, line) in map.lines.iter() {
-        let (seg, _) = line_instances(input, key);
-        let edge_colour = seg.rgba;
-        let edge_selected = edge_colour == selected;
-        for band in wall_bands(map, line, rects) {
-            wire.push(at_height(seg, band.vis_bot));
-            wire.push(at_height(seg, band.vis_top));
-            for vk in [band.a_vert, band.b_vert] {
-                posts
-                    .entry(vk)
-                    .or_default()
-                    .push((band.vis_bot, band.vis_top));
-                let c = colour.entry(vk).or_insert((edge_colour, edge_selected));
-                if !c.1 {
-                    *c = (edge_colour, edge_selected);
+/// A line's outlines at the visible bottom and top of each wall band, in its 2D colour.
+pub(crate) fn wire_outlines(input: &FrameInput<'_>, key: LineKey) -> Vec<LineInst> {
+    let Some(line) = input.map.lines.get(key) else {
+        return Vec::new();
+    };
+    let (seg, _) = line_instances(input, key);
+    wall_bands(input.map, line, &input.atlas.wall_rects)
+        .iter()
+        .flat_map(|band| [at_height(seg, band.vis_bot), at_height(seg, band.vis_top)])
+        .collect()
+}
+
+fn at_height(mut inst: LineInst, z: f32) -> LineInst {
+    inst.az = z;
+    inst.bz = z;
+    inst
+}
+
+/// A vertex's posts: its incident lines' band heights merged, coloured by a selected line, else the last line in slot order; `links` indexes `input.map`.
+pub(crate) fn wire_posts(input: &FrameInput<'_>, links: &MapLinks, key: VertKey) -> Vec<LineInst> {
+    let Some(vertex) = input.map.vertices.get(key) else {
+        return Vec::new();
+    };
+    let mut incident: Vec<LineKey> = links
+        .vertices
+        .get(&key)
+        .into_iter()
+        .flatten()
+        .copied()
+        .collect();
+    incident.sort_unstable_by_key(|line| line.slot());
+    let selected = rgba_f32(input.colours.selected);
+    let mut colour = None;
+    let mut intervals = Vec::new();
+    for line_key in incident {
+        let Some(line) = input.map.lines.get(line_key) else {
+            continue;
+        };
+        let bands = wall_bands(input.map, line, &input.atlas.wall_rects);
+        if bands.is_empty() {
+            continue;
+        }
+        if colour != Some(selected) {
+            colour = Some(line_instances(input, line_key).0.rgba);
+        }
+        for band in &bands {
+            for end in [band.a_vert, band.b_vert] {
+                if end == key {
+                    intervals.push((band.vis_bot, band.vis_top));
                 }
             }
         }
     }
-
+    let Some(rgba) = colour else {
+        return Vec::new();
+    };
     let pen = LINE_THICKNESS_PX * input.pixel_ratio;
-    let mut post_keys: Vec<VertKey> = posts.keys().copied().collect();
-    post_keys.sort_unstable();
-    for vk in post_keys {
-        let Some(v) = map.vertices.get(vk) else {
-            continue;
-        };
-        let rgba = colour.get(&vk).map_or(default_colour, |c| c.0);
-        let intervals = posts.get_mut(&vk).expect("key from posts");
-        for (lo, hi) in merge_intervals(intervals) {
-            wire.push(vertical([v.x, v.y], lo, hi, pen, rgba));
-        }
-    }
-    wire
+    merge_intervals(&mut intervals)
+        .into_iter()
+        .map(|(lo, hi)| vertical([vertex.x, vertex.y], lo, hi, pen, rgba))
+        .collect()
 }
 
 /// Sort and union overlapping `(lo, hi)` intervals.
@@ -171,12 +232,6 @@ fn merge_intervals(intervals: &mut [(f32, f32)]) -> Vec<(f32, f32)> {
         }
     }
     merged
-}
-
-fn at_height(mut inst: LineInst, z: f32) -> LineInst {
-    inst.az = z;
-    inst.bz = z;
-    inst
 }
 
 fn vertical(p: [f32; 2], z0: f32, z1: f32, pen: f32, rgba: [f32; 4]) -> LineInst {
@@ -193,7 +248,7 @@ fn vertical(p: [f32; 2], z0: f32, z1: f32, pen: f32, rgba: [f32; 4]) -> LineInst
 }
 
 /// Gradient swatch for colour mode and the textured-but-missing fallback.
-fn sector_colour(gradient: Gradient, map: &EditorMap, sector: SectorKey) -> Color {
+fn sector_colour(gradient: Gradient, map: &EditorMap, sector: SectorKey) -> [u8; 4] {
     match map.sectors.get(sector) {
         Some(s) => record_colour(gradient, s),
         None => [0, 0, 0, 0xff],
@@ -205,7 +260,7 @@ fn sector_colour(gradient: Gradient, map: &EditorMap, sector: SectorKey) -> Colo
     clippy::cast_precision_loss,
     reason = "map and viewport coordinates deliberately use float precision; GPU and image records retain their packed widths"
 )]
-fn record_colour(gradient: Gradient, s: &Sector) -> Color {
+fn record_colour(gradient: Gradient, s: &Sector) -> [u8; 4] {
     let mut seed = FNV_OFFSET;
     let mut mix = |v: u64| seed = fnv_fold(seed, v);
     for byte in s.floor_flat.to_wad_bytes() {
@@ -296,11 +351,16 @@ pub(crate) fn sector_attr(input: &FrameInput<'_>, sector: SectorKey) -> SectorAt
     clippy::cast_precision_loss,
     reason = "map and viewport coordinates deliberately use float precision; GPU and image records retain their packed widths"
 )]
-pub fn grid_style(input: &FrameInput<'_>) -> GridStyle {
-    let tilted = input.mode != CameraMode::TopDown;
-    let blend = tilted || input.fill != SectorFill::None;
-    let pr = input.pixel_ratio;
-    let colour = |base: Color, alpha: u8| -> [f32; 4] {
+pub(crate) fn grid_style(
+    colours: &CanvasColors,
+    grid: i32,
+    mode: CameraMode,
+    fill: SectorFill,
+    pixel_ratio: f32,
+) -> GridStyle {
+    let tilted = mode != CameraMode::TopDown;
+    let blend = tilted || fill != SectorFill::None;
+    let colour = |base: [u8; 4], alpha: u8| -> [f32; 4] {
         if blend {
             rgba_f32([base[0], base[1], base[2], alpha])
         } else {
@@ -308,21 +368,16 @@ pub fn grid_style(input: &FrameInput<'_>) -> GridStyle {
         }
     };
     GridStyle {
-        snap: input.grid.max(1) as f32,
+        snap: grid.max(1) as f32,
         tile: TILE_GRID as f32,
-        grid_rgba: colour(input.style.grid, GRID_BLEND_ALPHA),
-        tile_rgba: colour(input.style.tile, ALIGN_GRID_BLEND_ALPHA),
-        min_px: MIN_GRID_SPACING_PX * pr,
-        half_px: (LINE_THICKNESS_PX * 0.5 * pr).max(0.5),
+        grid_rgba: colour(colours.grid, GRID_BLEND_ALPHA),
+        tile_rgba: colour(colours.tile, ALIGN_GRID_BLEND_ALPHA),
+        min_px: MIN_GRID_SPACING_PX * pixel_ratio,
+        half_px: (LINE_THICKNESS_PX * 0.5 * pixel_ratio).max(0.5),
     }
 }
 
-/// One segment + one front-normal per line slot (free slots tombstone). Degenerate → zero normal.
-fn draw_lines(input: &FrameInput<'_>, frame: &mut MapFrame) {
-    (frame.lines, frame.normals) = build_line_instances(input);
-}
-
-/// All line + normal instances by slot (full build and slot-capacity growth).
+/// All line + normal instances by slot (full build and fill/DPI/plane re-emit).
 pub fn build_line_instances(input: &FrameInput<'_>) -> (Vec<LineInst>, Vec<LineInst>) {
     let mut lines = vec![LineInst::default(); input.map.lines.slot_count()];
     let mut normals = vec![LineInst::default(); input.map.lines.slot_count()];
@@ -353,15 +408,15 @@ pub(crate) fn line_instances(input: &FrameInput<'_>, key: LineKey) -> (LineInst,
     let selected = input.selection.contains(&SelItem::Line(key));
     let unenclosed = line.front.sector.is_none() || line.back.is_some_and(|b| b.sector.is_none());
     let colour = if selected {
-        input.style.selected
+        input.colours.selected
     } else if input.highlight_unenclosed && unenclosed {
-        input.style.warning
+        input.colours.warning
     } else if line.special != 0 {
-        input.style.special
+        input.colours.special
     } else if line.back.is_some() {
-        input.style.two_sided
+        input.colours.two_sided
     } else {
-        input.style.one_sided
+        input.colours.one_sided
     };
     let c = rgba_f32(colour);
     let pen = if selected {
@@ -402,11 +457,7 @@ pub(crate) fn line_instances(input: &FrameInput<'_>, key: LineKey) -> (LineInst,
     (seg, normal)
 }
 
-fn draw_vertices(input: &FrameInput<'_>, frame: &mut MapFrame) {
-    frame.verts = build_vert_instances(input);
-}
-
-/// All vertex markers by slot (full build and slot-capacity growth).
+/// All vertex markers by slot (full build and fill/DPI/plane re-emit).
 pub fn build_vert_instances(input: &FrameInput<'_>) -> Vec<MarkerInst> {
     let mut verts = vec![MarkerInst::default(); input.map.vertices.slot_count()];
     for key in input.map.vertices.keys() {
@@ -450,9 +501,9 @@ pub(crate) fn vert_instance(input: &FrameInput<'_>, key: VertKey) -> MarkerInst 
     };
     let selected = input.selection.contains(&SelItem::Vertex(key));
     let colour = if selected {
-        input.style.selected
+        input.colours.selected
     } else {
-        input.style.point
+        input.colours.point
     };
     let edge = if selected {
         VERTEX_DRAW_PX + SELECTED_VERTEX_BONUS_PX
@@ -476,11 +527,7 @@ pub(crate) fn vert_instance(input: &FrameInput<'_>, key: VertKey) -> MarkerInst 
     }
 }
 
-fn draw_things(input: &FrameInput<'_>, frame: &mut MapFrame) {
-    frame.things = build_thing_instances(input);
-}
-
-/// All thing instances by slot (full build and slot-capacity growth).
+/// All thing instances by slot (full build and fill/DPI/plane re-emit).
 pub fn build_thing_instances(input: &FrameInput<'_>) -> Vec<ThingInst> {
     let mut things = vec![ThingInst::default(); input.map.things.slot_count()];
     for key in input.map.things.keys() {
@@ -523,13 +570,13 @@ pub(crate) fn thing_instance(input: &FrameInput<'_>, key: ThingKey) -> ThingInst
     }
     // No sprite: colour square (uv0.x < 0 signals the shader).
     let colour = if input.selection.contains(&SelItem::Thing(key)) {
-        input.style.selected
+        input.colours.selected
     } else {
         input
             .thing_colors
             .get(&thing.kind)
             .copied()
-            .unwrap_or(input.style.thing)
+            .unwrap_or(input.colours.thing)
     };
     ThingInst {
         centre,
@@ -586,14 +633,14 @@ pub(crate) fn build_preview(
     lines: &mut Vec<LineInst>,
     markers: &mut Vec<MarkerInst>,
     overlay: &Overlay,
-    style: &CanvasStyle,
+    colours: &CanvasColors,
     pixel_ratio: f32,
     z: f32,
 ) {
     lines.clear();
     markers.clear();
     let pen = LINE_THICKNESS_PX * pixel_ratio;
-    let accent = rgba_f32(style.selected);
+    let accent = rgba_f32(colours.selected);
     let mut polyline = |pts: &[[f32; 2]], close: bool, z: f32| {
         for w in pts.windows(2) {
             lines.push(line_at(w[0], w[1], pen, accent, z));
@@ -629,11 +676,11 @@ pub(crate) fn build_preview(
             segments,
             points,
         } => {
-            let foreground = rgba_f32(style.point);
+            let foreground = rgba_f32(colours.point);
             let width = 3.0 * pixel_ratio;
             lines.reserve(segments.len().saturating_mul(2));
             for (width, colour) in [
-                (width + 2.0 * pixel_ratio, rgba_f32(style.back)),
+                (width + 2.0 * pixel_ratio, rgba_f32(colours.back)),
                 (width, foreground),
             ] {
                 for [a, b] in segments {
@@ -662,12 +709,12 @@ pub(crate) fn push_handles(
     lines: &mut Vec<LineInst>,
     markers: &mut Vec<MarkerInst>,
     h: &TransformHandles,
-    style: &CanvasStyle,
+    colours: &CanvasColors,
     pixel_ratio: f32,
     z: f32,
 ) {
     let pen = LINE_THICKNESS_PX * pixel_ratio;
-    let accent = rgba_f32(style.point);
+    let accent = rgba_f32(colours.point);
     let corners = h.corners;
     let stem = [
         corners[2][0].midpoint(corners[3][0]),
@@ -675,7 +722,7 @@ pub(crate) fn push_handles(
     ];
     // Theme foreground with a background halo stays distinct from the selected line.
     for (width, colour) in [
-        (pen + 2.0 * pixel_ratio, rgba_f32(style.back)),
+        (pen + 2.0 * pixel_ratio, rgba_f32(colours.back)),
         (pen, accent),
     ] {
         for i in 0..4 {
@@ -695,7 +742,7 @@ pub(crate) fn push_handles(
 }
 
 /// RGBA8 → normalised f32.
-pub fn rgba_f32(c: Color) -> [f32; 4] {
+pub fn rgba_f32(c: [u8; 4]) -> [f32; 4] {
     [
         c[0] as f32 / 255.0,
         c[1] as f32 / 255.0,
@@ -714,20 +761,19 @@ mod tests {
     fn input<'a>(
         map: &'a EditorMap,
         tris: &'a SectorTris,
-        style: &'a CanvasStyle,
+        colours: &'a CanvasColors,
         sel: &'a Selection,
         atlas: &'a AtlasMaps,
         extents: &'a HashMap<i32, [f32; 2]>,
-        colors: &'a HashMap<i32, Color>,
+        colors: &'a HashMap<i32, [u8; 4]>,
         fill: SectorFill,
     ) -> FrameInput<'a> {
         FrameInput {
             map,
             tris,
             pixel_ratio: 1.0,
-            style,
+            colours,
             selection: sel,
-            grid: 8,
             fill,
             selected_sectors: &[],
             thing_visible: &|_| true,
@@ -737,7 +783,6 @@ mod tests {
             thing_radius: &defaults::thing_radius,
             sector_gradient: colorous::PLASMA,
             highlight_unenclosed: false,
-            mode: CameraMode::TopDown,
             grid_z: 0.0,
             vert_z: &[],
         }
@@ -748,7 +793,7 @@ mod tests {
         let wad = wad::WadData::new(&test_utils::doom1_wad_path());
         let map = editor_core::import_wad_map(&wad, "E1M1").expect("E1M1 imports");
         let tris = build_sector_tris(&map);
-        let style = CanvasStyle::default();
+        let colours = CanvasColors::PRINT;
         let (sel, atlas, extents, colors) = (
             Selection::default(),
             AtlasMaps::default(),
@@ -758,29 +803,49 @@ mod tests {
         let inp = input(
             &map,
             &tris,
-            &style,
+            &colours,
             &sel,
             &atlas,
             &extents,
             &colors,
             SectorFill::None,
         );
-        let (frame, slots) = build_map_geometry(&inp);
-        let grid = grid_style(&inp);
+        let mut scene = MapScene::default();
+        let (surface, wire) = build_map_geometry(&inp, &MapLinks::build(&map), &mut scene);
+        let grid = grid_style(&colours, 8, CameraMode::TopDown, SectorFill::None, 1.0);
 
-        assert_eq!(frame.lines.len(), map.lines.len(), "one slot per line");
-        assert_eq!(frame.normals.len(), map.lines.len(), "one normal per line");
+        assert_eq!(scene.lines.len(), map.lines.len(), "one slot per line");
+        assert_eq!(scene.normals.len(), map.lines.len(), "one normal per line");
         assert_eq!(
-            frame.verts.len(),
+            scene.verts.len(),
             map.vertices.slot_count(),
             "one marker per vertex slot (import pruning leaves free slots)"
         );
         assert!(grid.snap >= 1.0 && grid.tile == 64.0, "grid spacings set");
-        assert_eq!(frame.sector_attrs.len(), map.sectors.len());
-        assert_eq!(slots.sector.len(), map.sectors.len(), "one span per sector");
-        assert_eq!(slots.line.len(), map.lines.len(), "one span per line");
-        assert_eq!(slots.used as usize, frame.surface3d.len());
-        assert!(!frame.wire.is_empty(), "None mode builds the 3D wireframe");
+        assert_eq!(scene.sector_attr.len(), map.sectors.len());
+        assert!(
+            map.sectors
+                .keys()
+                .all(|key| surface.span(SurfaceKey::Sector(key)).is_some())
+                && map
+                    .lines
+                    .keys()
+                    .all(|key| surface.span(SurfaceKey::Line(key)).is_some()),
+            "a surface span per sector and line"
+        );
+        assert_eq!(surface.used as usize, scene.surface.len());
+        assert!(scene.wire.len() > 0, "None mode builds the 3D wireframe");
+        assert!(
+            map.lines
+                .keys()
+                .all(|key| wire.span(WireKey::Line(key)).is_some())
+                && map
+                    .vertices
+                    .keys()
+                    .all(|key| wire.span(WireKey::Post(key)).is_some()),
+            "a wire span per line and vertex"
+        );
+        assert_eq!(wire.used as usize, scene.wire.len());
     }
 
     #[test]

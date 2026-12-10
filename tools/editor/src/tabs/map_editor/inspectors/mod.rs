@@ -1,193 +1,68 @@
-//! Native inspector composition; document diagnostics are read directly.
+//! Selection inspectors: one draft per field, keyed by the element it edits.
 
-pub(crate) mod actions;
-pub(crate) mod draw;
-pub(crate) mod line;
-pub(crate) mod sector;
-pub(crate) mod thing;
-use super::{ControlEvent, MapCommand, MapPresentation};
-use crate::app::session::EditorSession;
-use crate::components::forms::{FieldOwner, FormState, heading};
+pub(super) mod actions;
+mod drafts;
+mod draw;
+mod line;
+mod sector;
+mod thing;
+
+use editor_core::{LineFlags, LineKey, SectorKey, SpecialDef, ThingFlags, ThingKey};
+use iced::Length;
+use iced::alignment::Vertical;
+use iced::widget::{self, Column, Row, Widget as _, scrollable};
+use ui_common::appearance::CanvasColors;
+use ui_common::metrics::GAP;
+use ui_common::widgets::{button, label, scrollbar, text_field};
+use ui_common::{Element, form};
+
+use super::overlays::TrimField;
+use super::toolbar::POLYGON_FIELD;
+use super::{INLINE_SPACING, MapTab};
+use crate::app::action::Action;
+use crate::app::session::Session;
 use crate::dialogs::asset_picker::actions::TexBrowseTarget;
-use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, Focusable as _, Render, Subscription, Window,
-    div, prelude::*, px,
-};
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
-use ui_common::ActiveTheme as _;
-use ui_common::{InputCommit, TextInput, TextInputEvent};
+use crate::level_editor::state::Damage;
+pub(crate) use drafts::Drafts;
 
-#[derive(Default)]
-pub(super) struct InspectorData {
-    pub(super) line: line::LineInspectorData,
-    pub(super) thing: thing::ThingInspectorData,
-    pub(super) sector: sector::SectorInspectorData,
-    pub(super) draw_settings: draw::DrawSettingsData,
-}
-
-pub(super) struct MapInspector {
-    #[cfg(test)]
-    renders: usize,
-    pub(super) forms: FormState,
-    pub(super) data: InspectorData,
-    pub(super) shared: Rc<RefCell<EditorSession>>,
-    fields: InspectorFields,
-    pub(super) epoch: Option<(u64, u64, u64)>,
-}
-impl EventEmitter<ControlEvent> for MapInspector {}
-impl MapInspector {
-    pub(super) fn new(shared: Rc<RefCell<EditorSession>>, cx: &Context<Self>) -> Self {
-        Self {
-            #[cfg(test)]
-            renders: 0,
-            forms: FormState::new(cx),
-            data: InspectorData::default(),
-            shared,
-            fields: InspectorFields::default(),
-            epoch: None,
-        }
-    }
-
-    pub(super) fn sync(&mut self, ui: &MapPresentation, owner: FieldOwner, cx: &mut Context<Self>) {
-        let epoch = (ui.document, ui.resources_epoch, ui.panels_epoch);
-        if self.epoch == Some(epoch) {
-            return;
-        }
-        if self.forms.owner != owner {
-            self.fields.0.clear();
-            self.forms.inputs.borrow_mut().clear();
-            self.forms.owner = owner;
-        }
-        self.epoch = Some(epoch);
-        self.data.line.clone_from(&ui.line);
-        self.data.thing.clone_from(&ui.thing);
-        self.data.sector.clone_from(&ui.sector);
-        self.data.draw_settings.clone_from(&ui.draw_settings);
-        cx.notify();
-    }
-
-    pub(super) fn copy_draft(&self, command: MapCommand, ui: &mut MapPresentation) {
-        match command {
-            MapCommand::LineApply => ui.line.clone_from(&self.data.line),
-            MapCommand::ThingApply => ui.thing.clone_from(&self.data.thing),
-            MapCommand::SectorApply => ui.sector.clone_from(&self.data.sector),
-            MapCommand::DrawApply => ui.draw_settings.clone_from(&self.data.draw_settings),
-            _ => {}
-        }
-    }
-
-    fn command(command: MapCommand, cx: &mut Context<Self>) {
-        cx.emit(ControlEvent::Command(command));
-    }
-    fn browse(target: TexBrowseTarget, cx: &mut Context<Self>) {
-        cx.emit(ControlEvent::Browse(target));
-    }
-    fn accept_field(&mut self, key: InspectorField, cx: &App) -> Option<MapCommand> {
-        let field = self.fields.0.get_mut(&key)?;
-        let value = field.input.read(cx).text();
-        if !field.dirty && key.target(&mut self.data).0 == value {
-            return None;
-        }
-        key.write(&mut self.data, value);
-        field.dirty = false;
-        Some(key.command())
-    }
-    /// Save/Quit must commit synchronously, before their document command runs.
-    pub(super) fn accept_pending(&mut self, window: &Window, cx: &App) -> Option<MapCommand> {
-        let key = self
-            .fields
-            .0
-            .iter()
-            .find(|(_, field)| field.dirty)
-            .or_else(|| {
-                self.fields
-                    .0
-                    .iter()
-                    .find(|(_, field)| field.input.focus_handle(cx).is_focused(window))
-            })
-            .map(|(key, _)| *key)?;
-        self.accept_field(key, cx)
-    }
-}
-impl Render for MapInspector {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(test)]
-        {
-            self.renders += 1;
-        }
-        self.forms.prepare_frame(window, cx);
-        self.inspector(window, cx)
-    }
-}
-
-impl MapInspector {
-    pub(super) fn inspector(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut sections = self.forms.panel(cx);
-        let inspectors = [
-            self.data
-                .line
-                .active
-                .then(|| self.line_inspector(window, cx)),
-            self.data
-                .thing
-                .active
-                .then(|| self.thing_inspector(window, cx)),
-            self.data
-                .sector
-                .active
-                .then(|| self.sector_inspector(window, cx)),
-            self.data
-                .draw_settings
-                .active
-                .then(|| self.draw_settings(window, cx)),
-        ];
-        let border = cx.theme().colors().border;
-        sections = sections.children(inspectors.into_iter().flatten().enumerate().map(
-            |(index, inspector)| {
-                div()
-                    .when(index > 0, |section| {
-                        section.border_t_1().border_color(border).pt_2()
-                    })
-                    .child(inspector)
-            },
-        ));
-        let state = self.shared.borrow();
-        if !state.missing_resources.is_empty() {
-            sections = sections.child(heading(format!(
-                "Missing resources ({})",
-                state.missing_resources.len()
-            )));
-            if let Some(map) = &state.map_editor.map {
-                sections = sections.child(format!("Map expects: {}", map.required_wads.join(", ")));
-            }
-            sections =
-                sections.children(state.missing_resources.iter().map(|r| {
-                    div().child(format!("{} · {}", r.name.to_dwd_field(), r.kind.label()))
-                }));
-        }
-        div()
-            .id("inspector-scroll")
-            .debug_selector(|| "map-inspector".into())
-            .track_focus(&self.forms.focus)
-            .w_full()
-            .flex_shrink_0()
-            .h_full()
-            .overflow_y_scroll()
-            .child(sections)
-            .into_any_element()
-    }
-}
+pub(super) const WIDTH: f32 = 300.;
+const MIN_WIDTH: f32 = 240.;
+const MAX_WIDTH: f32 = 640.;
+const SIDE_PARTS: [SideField; 5] = [
+    SideField::Top,
+    SideField::Middle,
+    SideField::Bottom,
+    SideField::X,
+    SideField::Y,
+];
+const SECTOR_FIELDS: [SectorField; 7] = [
+    SectorField::Floor,
+    SectorField::Ceiling,
+    SectorField::Light,
+    SectorField::Special,
+    SectorField::Tag,
+    SectorField::FloorFlat,
+    SectorField::CeilingFlat,
+];
+const DRAW_FIELDS: [DrawField; 5] = [
+    DrawField::Floor,
+    DrawField::Ceiling,
+    DrawField::FloorFlat,
+    DrawField::CeilingFlat,
+    DrawField::Wall,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum SideField {
+pub(crate) enum SideField {
     Top,
     Middle,
     Bottom,
     X,
     Y,
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum SectorField {
+pub(crate) enum SectorField {
     Floor,
     Ceiling,
     Light,
@@ -196,383 +71,401 @@ enum SectorField {
     FloorFlat,
     CeilingFlat,
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum DrawField {
+pub(crate) enum DrawField {
     Floor,
     Ceiling,
     FloorFlat,
     CeilingFlat,
     Wall,
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum InspectorField {
+pub(crate) enum FieldKey {
     LineSpecial,
     LineTag,
-    LineSide { back: bool, part: SideField },
+    Side { back: bool, part: SideField },
     Sector(SectorField),
     ThingAngle,
     Draw(DrawField),
 }
-impl InspectorField {
-    fn command(self) -> MapCommand {
-        match self {
-            Self::LineSpecial
-            | Self::LineTag
-            | Self::LineSide {
-                ..
-            } => MapCommand::LineApply,
-            Self::Sector(_) => MapCommand::SectorApply,
-            Self::ThingAngle => MapCommand::ThingApply,
-            Self::Draw(_) => MapCommand::DrawApply,
-        }
-    }
-    fn target(self, data: &mut InspectorData) -> (&mut String, Option<&mut bool>) {
-        match self {
-            Self::LineSpecial => (&mut data.line.special, Some(&mut data.line.touched.special)),
-            Self::LineTag => (&mut data.line.tag, Some(&mut data.line.touched.tag)),
-            Self::LineSide {
+
+/// The element a draft edits: a draft never follows the selection to another element.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Owner {
+    /// Sorted, so one set of lines is one owner whatever order it was selected in.
+    Lines(Vec<LineKey>),
+    Things(Vec<ThingKey>),
+    /// The THING tool's placement template, edited while no thing is selected.
+    Template,
+    Sector(SectorKey),
+    Brush,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Choice {
+    pub(crate) value: i32,
+    pub(crate) label: String,
+}
+
+/// Preset and thing-type choices from the open project's definitions.
+#[derive(Default)]
+pub(crate) struct Models {
+    line_specials: Vec<Choice>,
+    sector_specials: Vec<Choice>,
+    thing_types: Vec<Choice>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Message {
+    LineSpecial(String),
+    LineTag(String),
+    Side {
+        back: bool,
+        part: SideField,
+        text: String,
+    },
+    Sector(SectorField, String),
+    ThingAngle(String),
+    Draw(DrawField, String),
+    Submit,
+    DraftUndo {
+        id: widget::Id,
+    },
+    DraftRedo {
+        id: widget::Id,
+    },
+    DraftStep {
+        id: widget::Id,
+        delta: i32,
+    },
+    LineFlag(LineFlags, bool),
+    LinePreset(i32),
+    FlipLine,
+    SectorPreset(i32),
+    NewSector,
+    ThingType(i32),
+    ThingOption(ThingFlags, bool),
+    Browse(TexBrowseTarget),
+    /// The inspector width a splitter drag asks for, in logical pixels.
+    Resize(f32),
+}
+
+/// A draft key aimed at the focused field.
+#[derive(Clone, Copy)]
+enum Step {
+    Undo,
+    Redo,
+    By(i32),
+}
+
+impl FieldKey {
+    /// Every field the inspectors can show.
+    fn all() -> impl Iterator<Item = Self> {
+        let sides = [false, true].into_iter().flat_map(|back| {
+            SIDE_PARTS.map(|part| Self::Side {
                 back,
                 part,
-            } => {
-                let side = if back {
-                    &mut data.line.back
-                } else {
-                    &mut data.line.front
-                };
-                let touched = &mut data.line.touched;
-                let flag = match (back, part) {
-                    (false, SideField::Top) => &mut touched.front_top,
-                    (false, SideField::Middle) => &mut touched.front_mid,
-                    (false, SideField::Bottom) => &mut touched.front_bottom,
-                    (false, SideField::X) => &mut touched.front_xoff,
-                    (false, SideField::Y) => &mut touched.front_yoff,
-                    (true, SideField::Top) => &mut touched.back_top,
-                    (true, SideField::Middle) => &mut touched.back_mid,
-                    (true, SideField::Bottom) => &mut touched.back_bottom,
-                    (true, SideField::X) => &mut touched.back_xoff,
-                    (true, SideField::Y) => &mut touched.back_yoff,
-                };
-                let text = match part {
-                    SideField::Top => &mut side.top,
-                    SideField::Middle => &mut side.mid,
-                    SideField::Bottom => &mut side.bottom,
-                    SideField::X => &mut side.xoff,
-                    SideField::Y => &mut side.yoff,
-                };
-                (text, Some(flag))
-            }
-            Self::Sector(field) => (
-                match field {
-                    SectorField::Floor => &mut data.sector.floor_h,
-                    SectorField::Ceiling => &mut data.sector.ceil_h,
-                    SectorField::Light => &mut data.sector.light,
-                    SectorField::Special => &mut data.sector.special,
-                    SectorField::Tag => &mut data.sector.tag,
-                    SectorField::FloorFlat => &mut data.sector.floor_flat,
-                    SectorField::CeilingFlat => &mut data.sector.ceil_flat,
-                },
-                None,
+            })
+        });
+        [Self::LineSpecial, Self::LineTag, Self::ThingAngle]
+            .into_iter()
+            .chain(sides)
+            .chain(SECTOR_FIELDS.map(Self::Sector))
+            .chain(DRAW_FIELDS.map(Self::Draw))
+    }
+
+    /// The field whose text input has `id`.
+    fn from_id(id: &widget::Id) -> Option<Self> {
+        Self::all().find(|key| key.id() == *id)
+    }
+
+    pub(crate) fn id(self) -> widget::Id {
+        widget::Id::new(match self {
+            Self::LineSpecial => "inspector-line-special",
+            Self::LineTag => "inspector-line-tag",
+            Self::Side {
+                back: false,
+                part,
+            } => match part {
+                SideField::Top => "inspector-front-top",
+                SideField::Middle => "inspector-front-middle",
+                SideField::Bottom => "inspector-front-bottom",
+                SideField::X => "inspector-front-x",
+                SideField::Y => "inspector-front-y",
+            },
+            Self::Side {
+                back: true,
+                part,
+            } => match part {
+                SideField::Top => "inspector-back-top",
+                SideField::Middle => "inspector-back-middle",
+                SideField::Bottom => "inspector-back-bottom",
+                SideField::X => "inspector-back-x",
+                SideField::Y => "inspector-back-y",
+            },
+            Self::Sector(field) => match field {
+                SectorField::Floor => "inspector-sector-floor",
+                SectorField::Ceiling => "inspector-sector-ceiling",
+                SectorField::Light => "inspector-sector-light",
+                SectorField::Special => "inspector-sector-special",
+                SectorField::Tag => "inspector-sector-tag",
+                SectorField::FloorFlat => "inspector-sector-floor-flat",
+                SectorField::CeilingFlat => "inspector-sector-ceiling-flat",
+            },
+            Self::ThingAngle => "inspector-thing-angle",
+            Self::Draw(field) => match field {
+                DrawField::Floor => "inspector-draw-floor",
+                DrawField::Ceiling => "inspector-draw-ceiling",
+                DrawField::FloorFlat => "inspector-draw-floor-flat",
+                DrawField::CeilingFlat => "inspector-draw-ceiling-flat",
+                DrawField::Wall => "inspector-draw-wall",
+            },
+        })
+    }
+
+    fn input(self, text: String) -> Message {
+        match self {
+            Self::LineSpecial => Message::LineSpecial(text),
+            Self::LineTag => Message::LineTag(text),
+            Self::Side {
+                back,
+                part,
+            } => Message::Side {
+                back,
+                part,
+                text,
+            },
+            Self::Sector(field) => Message::Sector(field, text),
+            Self::ThingAngle => Message::ThingAngle(text),
+            Self::Draw(field) => Message::Draw(field, text),
+        }
+    }
+}
+
+impl Models {
+    pub(super) fn new(session: &mut Session) -> Self {
+        let choices = |specials: &[SpecialDef]| {
+            specials
+                .iter()
+                .map(|special| Choice {
+                    value: special.value,
+                    label: format!("{} {}", special.value, special.desc),
+                })
+                .collect()
+        };
+        let (line_specials, sector_specials) = match &session.project {
+            Some(project) => (
+                choices(&project.line_specials),
+                choices(&project.sector_specials),
             ),
-            Self::ThingAngle => (&mut data.thing.angle, Some(&mut data.thing.touched.angle)),
-            Self::Draw(field) => (
-                match field {
-                    DrawField::Floor => &mut data.draw_settings.floor_h,
-                    DrawField::Ceiling => &mut data.draw_settings.ceil_h,
-                    DrawField::FloorFlat => &mut data.draw_settings.floor_flat,
-                    DrawField::CeilingFlat => &mut data.draw_settings.ceil_flat,
-                    DrawField::Wall => &mut data.draw_settings.wall_tex,
-                },
-                None,
-            ),
-        }
-    }
-    fn write(self, data: &mut InspectorData, value: &str) {
-        let (target, touched) = self.target(data);
-        target.clear();
-        target.push_str(value);
-        if let Some(touched) = touched {
-            *touched = true;
+            None => (Vec::new(), Vec::new()),
+        };
+        let thing_types = session
+            .thing_types()
+            .into_iter()
+            .map(|thing| Choice {
+                value: thing.kind,
+                label: thing.name.to_owned(),
+            })
+            .collect();
+        Self {
+            line_specials,
+            sector_specials,
+            thing_types,
         }
     }
 }
 
-#[derive(Default)]
-struct InspectorFields(HashMap<InspectorField, InspectorInput>);
-struct InspectorInput {
-    input: Entity<TextInput>,
-    dirty: bool,
-    _subscription: Subscription,
+pub(super) fn update(
+    tab: &mut MapTab,
+    session: &mut Session,
+    colours: &CanvasColors,
+    message: Message,
+) -> Action {
+    let damage = match message {
+        Message::LineSpecial(text) => edit(tab, FieldKey::LineSpecial, text),
+        Message::LineTag(text) => edit(tab, FieldKey::LineTag, text),
+        Message::Side {
+            back,
+            part,
+            text,
+        } => edit(
+            tab,
+            FieldKey::Side {
+                back,
+                part,
+            },
+            text,
+        ),
+        Message::Sector(field, text) => edit(tab, FieldKey::Sector(field), text),
+        Message::ThingAngle(text) => edit(tab, FieldKey::ThingAngle, text),
+        Message::Draw(field, text) => edit(tab, FieldKey::Draw(field), text),
+        Message::Submit => {
+            tab.commit_draft(session, colours);
+            return Action::Unfocus;
+        }
+        Message::DraftUndo {
+            id,
+        } => history(tab, &id, Step::Undo),
+        Message::DraftRedo {
+            id,
+        } => history(tab, &id, Step::Redo),
+        Message::DraftStep {
+            id,
+            delta,
+        } => history(tab, &id, Step::By(delta)),
+        Message::Resize(width) => {
+            tab.inspector_width = width.clamp(MIN_WIDTH, MAX_WIDTH);
+            Damage::None
+        }
+        Message::Browse(target) => {
+            tab.commit_draft(session, colours);
+            return Action::Dialog(actions::asset_request(tab, target));
+        }
+        // The panel's values seed the new sector; they never land on the old one.
+        Message::NewSector => {
+            let damage = actions::new_sector(tab);
+            tab.commit_draft(session, colours);
+            damage
+        }
+        Message::LineFlag(bit, on) => {
+            tab.commit_draft(session, colours);
+            actions::line_flag(tab, bit, on)
+        }
+        Message::LinePreset(value) => {
+            tab.commit_draft(session, colours);
+            edit(tab, FieldKey::LineSpecial, value.to_string());
+            actions::commit(tab)
+        }
+        Message::FlipLine => {
+            tab.commit_draft(session, colours);
+            let keys = tab.editor.selected_lines();
+            tab.editor.flip_selected_lines(&keys)
+        }
+        Message::SectorPreset(value) => {
+            tab.commit_draft(session, colours);
+            edit(
+                tab,
+                FieldKey::Sector(SectorField::Special),
+                value.to_string(),
+            );
+            actions::commit(tab)
+        }
+        Message::ThingType(kind) => {
+            tab.commit_draft(session, colours);
+            actions::thing_type(tab, kind)
+        }
+        Message::ThingOption(bit, on) => {
+            tab.commit_draft(session, colours);
+            actions::thing_option(tab, bit, on)
+        }
+    };
+    tab.apply(session, colours, damage);
+    Action::None
 }
-impl InspectorFields {
-    fn field(
-        &mut self,
-        key: InspectorField,
-        label: &'static str,
-        value: &str,
-        forms: &FormState,
-        window: &mut Window,
-        cx: &mut Context<MapInspector>,
-    ) -> AnyElement {
-        let field = self.0.entry(key).or_insert_with(|| {
-            let input = cx.new(|cx| TextInput::new(value.to_owned(), window, cx));
-            // This registry is only a focus catalog; typed keys own the bindings.
-            forms
-                .inputs
-                .borrow_mut()
-                .insert(format!("{key:?}"), input.clone());
-            let subscription =
-                cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
-                    let Some(field) = this
-                        .fields
-                        .0
-                        .get_mut(&key)
-                        .filter(|field| field.input == *input)
-                    else {
-                        return;
-                    };
-                    match event {
-                        TextInputEvent::Changed(value) => {
-                            key.write(&mut this.data, value);
-                            field.dirty = true;
-                        }
-                        TextInputEvent::Committed(reason) => {
-                            if let Some(command) = this.accept_field(key, cx) {
-                                MapInspector::command(command, cx);
-                            }
-                            if *reason == InputCommit::Submit {
-                                window.focus(&this.forms.focus, cx);
-                            }
-                        }
-                    }
-                });
-            InspectorInput {
-                input,
-                dirty: false,
-                _subscription: subscription,
+
+/// Replace the shown `key` text as one undoable draft step.
+fn edit(tab: &mut MapTab, key: FieldKey, text: String) -> Damage {
+    tab.drafts.edit(&tab.editor, key, text);
+    Damage::None
+}
+
+/// Apply a draft key to the focused field: an inspector draft, the polygon sides or a trim parameter.
+fn history(tab: &mut MapTab, id: &widget::Id, step: Step) -> Damage {
+    if *id == POLYGON_FIELD {
+        match step {
+            Step::Undo => {
+                tab.polygon.undo();
             }
-        });
-        field
-            .input
-            .update(cx, |input, cx| input.set_text(value, window, cx));
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .when(!label.is_empty(), |row| {
-                row.child(div().w(px(110.)).flex_shrink_0().child(label))
-            })
-            .child(div().flex_1().min_w_0().child(field.input.clone()))
-            .into_any_element()
+            Step::Redo => return Damage::None,
+            Step::By(delta) => {
+                tab.polygon.step(delta);
+            }
+        }
+        tab.set_polygon();
+    } else if let Some(which) = TrimField::from_id(id) {
+        let field = tab.trim_fields.field(which);
+        match step {
+            Step::Undo => {
+                field.undo();
+            }
+            Step::Redo => {}
+            Step::By(delta) => {
+                field.step(delta);
+            }
+        }
+    } else if let Some(key) = FieldKey::from_id(id) {
+        match step {
+            Step::Undo => tab.drafts.undo(&tab.editor, key),
+            Step::Redo => tab.drafts.redo(&tab.editor, key),
+            Step::By(_) => {}
+        }
     }
+    Damage::None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::app::preferences::ToolbarPositionPref;
-    use crate::level_editor::{LevelEditorState, state::Damage};
-    use crate::render::input::SelItem;
-    use crate::tabs::map_editor::{MapEditor, canvas};
-    use gpui::{TestAppContext, VisualTestContext, WindowHandle, size};
+pub(super) fn view<'a>(tab: &'a MapTab, session: &'a Session) -> Element<'a, Message> {
+    let sections: Vec<Element<'a, Message>> = [
+        line::view(tab),
+        thing::view(tab),
+        sector::view(tab),
+        draw::view(tab),
+        missing(tab, session),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let column = Column::with_children(sections)
+        .spacing(GAP)
+        .padding(GAP)
+        .width(Length::Fill);
+    scrollable(column)
+        .direction(scrollbar())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .boxed()
+}
 
-    fn open_map(cx: &mut TestAppContext) -> WindowHandle<MapEditor> {
-        cx.update(|cx| {
-            ui_common::init("Map editor test", cx);
-            canvas::bind_keys(cx);
-        });
-        let wad = wad::WadData::new(&test_utils::doom1_wad_path());
-        let map = editor_core::import_wad_map(&wad, "E1M1").unwrap();
-        let first = map.lines.keys().next().unwrap();
-        let mut state = LevelEditorState::new();
-        state.load_map(map, "E1M1");
-        state.selection.replace(SelItem::Line(first));
-        let shared = Rc::new(RefCell::new(EditorSession::new(
-            state,
-            None,
-            Default::default(),
-        )));
-        let root = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
-            MapEditor::new(shared.clone(), window, cx)
-        });
-        cx.update_window(root.into(), |_, window, cx| window.draw(cx).clear(cx))
-            .unwrap();
-        // Settle the initial viewport/fit notification before measuring camera redraws.
-        root.update(cx, |editor, _, cx| {
-            editor.command(MapCommand::Pan(0., 0.), cx);
-        })
-        .unwrap();
-        root
+fn missing<'a>(tab: &'a MapTab, session: &'a Session) -> Option<Element<'a, Message>> {
+    let missing = &session.missing_resources;
+    if missing.is_empty() {
+        return None;
     }
+    let mut rows: Vec<Element<'a, Message>> = Vec::with_capacity(missing.len() + 2);
+    rows.push(label(format!("{} missing", missing.len())).boxed());
+    if let Some(map) = &tab.editor.map {
+        rows.push(label(format!("Map expects: {}", map.required_wads.join(", "))).boxed());
+    }
+    rows.extend(missing.iter().map(|resource| {
+        label(format!(
+            "{} · {}",
+            resource.name.to_dwd_field(),
+            resource.kind.label()
+        ))
+        .boxed()
+    }));
+    Some(form::section("Missing resources", rows))
+}
 
-    #[gpui::test]
-    fn camera_redraws_preserve_control_layout_and_reuse_inspector(cx: &mut TestAppContext) {
-        let root = open_map(cx);
-        let mut visual = VisualTestContext::from_window(root.into(), cx);
-        let check_layout = |visual: &mut VisualTestContext, vertical| {
-            let frame = visual.debug_bounds("map-editor").unwrap();
-            let toolbar = visual.debug_bounds("map-toolbar").unwrap();
-            let status = visual.debug_bounds("map-status").unwrap();
-            let inspector = visual.debug_bounds("map-inspector").unwrap();
-            let canvas = visual.debug_bounds("map-canvas").unwrap();
-            assert!(
-                toolbar.size.height >= px(24.),
-                "toolbar bounds: {toolbar:?}"
-            );
-            assert!(status.size.height >= px(24.), "status bounds: {status:?}");
-            if vertical {
-                assert!(
-                    toolbar.right() <= canvas.left(),
-                    "toolbar: {toolbar:?}, canvas: {canvas:?}"
-                );
-            } else {
-                assert!(
-                    toolbar.bottom() <= canvas.top(),
-                    "toolbar: {toolbar:?}, canvas: {canvas:?}"
-                );
-            }
-            assert!(canvas.right() <= inspector.left());
-            assert!(
-                inspector.bottom() <= status.top(),
-                "inspector: {inspector:?}, status: {status:?}"
-            );
-            assert!(
-                status.bottom() <= frame.bottom(),
-                "status: {status:?}, frame: {frame:?}"
-            );
-        };
-        check_layout(&mut visual, false);
-        let before = root
-            .update(cx, |editor, _, cx| editor.inspector.read(cx).renders)
-            .unwrap();
-        for n in 0_u16..8 {
-            root.update(cx, |editor, _, cx| {
-                editor.command(MapCommand::Hover(100. + f32::from(n), 200.), cx);
-                editor.command(MapCommand::Pan(1., 0.), cx);
-            })
-            .unwrap();
-        }
-        root.update(cx, |editor, _, cx| {
-            assert_eq!(
-                editor.inspector.read(cx).renders,
-                before,
-                "hover and pan must reuse the cached inspector"
-            );
-        })
-        .unwrap();
-        for width in [720., 1720.] {
-            visual.simulate_resize(size(px(width), px(600.)));
-            visual.update(|window, cx| window.draw(cx).clear(cx));
-            check_layout(&mut visual, false);
-        }
-        root.update(&mut visual, |editor, _, cx| {
-            editor.shared.borrow_mut().prefs.toolbar_position = ToolbarPositionPref::Left;
-            editor.refresh(Damage::Restyle, cx);
-        })
-        .unwrap();
-        visual.simulate_resize(size(px(720.), px(600.)));
-        visual.update(|window, cx| window.draw(cx).clear(cx));
-        check_layout(&mut visual, true);
-    }
+fn input<'a>(tab: &'a MapTab, owner: &Owner, key: FieldKey) -> Element<'a, Message> {
+    text_field(key.id(), "", tab.drafts.text(owner, key))
+        .on_input(move |text| key.input(text))
+        .on_submit(Message::Submit)
+        .boxed()
+}
 
-    #[gpui::test]
-    fn inspector_edits_flush_and_stay_with_their_selection(cx: &mut TestAppContext) {
-        let root = open_map(cx);
-        let shared = root
-            .update(cx, |editor, _, _| editor.shared.clone())
-            .unwrap();
-        let (first, second) = {
-            let state = shared.borrow();
-            let mut keys = state.map_editor.map.as_ref().unwrap().lines.keys();
-            (keys.next().unwrap(), keys.next().unwrap())
-        };
-        let key = InspectorField::LineSide {
-            back: false,
-            part: SideField::X,
-        };
-        let input = root
-            .update(cx, |editor, window, cx| {
-                let input = editor.inspector.read(cx).fields.0[&key].input.clone();
-                window.focus(&input.focus_handle(cx), cx);
-                input
-            })
-            .unwrap();
-        cx.dispatch_action(root.into(), ui_common::SelectAll);
-        cx.simulate_input(root.into(), "37");
-        // Save/Quit use this same synchronous flush, without waiting for blur.
-        root.update(cx, |editor, window, cx| {
-            editor.flush_inspector(window, cx);
-            let state = shared.borrow();
-            let map = state.map_editor.map.as_ref().unwrap();
-            assert_eq!(map.lines[first].front.x_offset, 37);
-        })
-        .unwrap();
-        cx.dispatch_action(root.into(), ui_common::SelectAll);
-        cx.simulate_input(root.into(), "41");
-        cx.simulate_keystrokes(root.into(), "enter");
-        assert_eq!(
-            shared.borrow().map_editor.map.as_ref().unwrap().lines[first]
-                .front
-                .x_offset,
-            41
-        );
-        root.update(cx, |editor, window, cx| {
-            editor.command(MapCommand::Undo, cx);
-            window.focus(&input.focus_handle(cx), cx);
-        })
-        .unwrap();
-        assert_eq!(
-            shared.borrow().map_editor.map.as_ref().unwrap().lines[first]
-                .front
-                .x_offset,
-            37
-        );
-        let grid = shared.borrow().map_editor.grid;
-        cx.simulate_keystrokes(root.into(), "g");
-        assert_eq!(
-            shared.borrow().map_editor.grid,
-            grid,
-            "a focused field consumes canvas shortcuts"
-        );
-        root.update(cx, |editor, window, cx| {
-            editor.flush_inspector(window, cx);
-            editor.focus(window, cx);
-        })
-        .unwrap();
-        cx.simulate_keystrokes(root.into(), "g");
-        assert_ne!(
-            shared.borrow().map_editor.grid,
-            grid,
-            "canvas focus enables its bindings"
-        );
-        root.update(cx, |editor, _, cx| {
-            shared
-                .borrow_mut()
-                .map_editor
-                .selection
-                .replace(SelItem::Line(second));
-            editor.refresh(Damage::None, cx);
-        })
-        .unwrap();
-        cx.update_window(root.into(), |_, window, cx| window.draw(cx).clear(cx))
-            .unwrap();
-        let replacement = root
-            .update(cx, |editor, window, cx| {
-                let input = editor.inspector.read(cx).fields.0[&key].input.clone();
-                window.focus(&input.focus_handle(cx), cx);
-                input
-            })
-            .unwrap();
-        assert_ne!(
-            input, replacement,
-            "field history belongs to the selected object"
-        );
-        let original = root
-            .update(cx, |_, _, cx| replacement.read(cx).text().to_owned())
-            .unwrap();
-        cx.dispatch_action(root.into(), ui_common::Undo);
-        root.update(cx, |_, _, cx| {
-            assert_eq!(replacement.read(cx).text(), original);
-        })
-        .unwrap();
-    }
+/// A texture or flat field with the button that opens the asset picker for it.
+fn browsed<'a>(
+    tab: &'a MapTab,
+    owner: &Owner,
+    key: FieldKey,
+    target: TexBrowseTarget,
+) -> Element<'a, Message> {
+    let browse: Element<'a, Message> = button("…").on_press(Message::Browse(target)).boxed();
+    Row::with_children([input(tab, owner, key), browse])
+        .spacing(INLINE_SPACING)
+        .align_y(Vertical::Center)
+        .boxed()
 }

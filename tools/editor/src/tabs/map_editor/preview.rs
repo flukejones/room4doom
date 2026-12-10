@@ -1,178 +1,174 @@
-//! Hover and click preview preparation, owned by the map tab.
-use super::canvas::CanvasData;
-use super::presentation::MapPresentation;
+//! Hover and click texture previews of the wall or sector under the pointer.
+use std::time::{Duration, Instant};
+
+use editor_core::geom::line_length;
+use editor_core::{LineKey, SectorKey};
+use iced::widget::image::Handle;
+
+use super::MapTab;
 use crate::app::preferences::PreviewMode;
-use crate::app::session::EditorSession;
-use crate::assets::EditorAssets;
+use crate::app::session::Session;
 use crate::boundary::{SelectMode, Tool};
-use crate::components::types::{SectorPreview, WallPreview, WallSide};
-use crate::gfx::image::UiImage;
 use crate::gfx::{WallBand, render_flat_square, render_wall};
 use crate::level_editor::pick3d::PickKind;
 use crate::level_editor::preview::side_bands;
 use crate::level_editor::state::{DragState, SectorFill};
-use editor_core::geom::line_length;
-use std::time::{Duration, Instant};
 
 const CURSOR_OFFSET: f32 = 18.;
-struct SidePreview {
-    image: UiImage,
-    width: f32,
-    height: f32,
+const MIN_SECTOR_SIDE: f32 = 32.;
+
+pub(crate) struct WallSide {
+    pub(crate) image: Handle,
+    pub(crate) size: [f32; 2],
 }
+
+pub(crate) enum Card {
+    Wall {
+        front: Option<WallSide>,
+        back: Option<WallSide>,
+    },
+    Sector {
+        ceiling: Handle,
+        floor: Handle,
+        side: f32,
+    },
+}
+
+/// The probed wall or sector, its rendered card and where the card follows the cursor.
+#[derive(Default)]
+pub(crate) struct Hover {
+    line: Option<LineKey>,
+    sector: Option<SectorKey>,
+    pub(crate) card: Option<Card>,
+    pub(crate) at: [f32; 2],
+}
+
 fn render_side(
-    assets: &EditorAssets,
+    session: &Session,
     bands: &[WallBand],
     width_world: f32,
     px_per_unit: f32,
     pixel_ratio: f32,
-) -> Option<SidePreview> {
+) -> Option<WallSide> {
+    let assets = session.assets.as_ref()?;
     let total: f32 = bands.iter().map(|b| b.height).sum();
-    Some(SidePreview {
+    Some(WallSide {
         image: render_wall(assets, bands, width_world, px_per_unit * pixel_ratio)?,
-        width: width_world * px_per_unit,
-        height: total * px_per_unit,
+        size: [width_world * px_per_unit, total * px_per_unit],
     })
 }
-fn hoverable(ui: &mut MapPresentation, state: &EditorSession) -> bool {
-    let ok = matches!(state.map_editor.tool, Tool::Select(_) | Tool::Sector)
-        && state.map_editor.drag == DragState::None
-        && state.map_editor.map.is_some();
+
+fn hoverable(tab: &mut MapTab) -> bool {
+    let editor = &tab.editor;
+    let ok = matches!(editor.tool, Tool::Select(_) | Tool::Sector)
+        && editor.drag == DragState::None
+        && editor.map.is_some();
     if !ok {
-        ui.hovered_line = None;
-        ui.hovered_sector = None;
-        hide_wall_preview(&mut ui.canvas);
-        ui.hover_deadline = None;
+        tab.hover = Hover::default();
+        tab.hover_deadline = None;
     }
     ok
 }
-fn probe_target(ui: &mut MapPresentation, state: &EditorSession, pos: [f32; 2]) -> bool {
-    let (line, sector) = match state
-        .map_editor
-        .pick_3d_select(pos, SelectMode::All)
-        .map(|h| h.kind)
-    {
-        Some(PickKind::Linedef(i)) => (Some(i), None),
-        Some(PickKind::Sector(s)) if state.map_editor.sector_fill != SectorFill::Texture => {
-            (None, Some(s))
+
+fn probe_target(tab: &mut MapTab, pos: [f32; 2]) -> bool {
+    let editor = &tab.editor;
+    let (line, sector) = match editor.pick_3d_select(pos, SelectMode::All).map(|h| h.kind) {
+        Some(PickKind::Linedef(key)) => (Some(key), None),
+        Some(PickKind::Sector(key)) if editor.sector_fill != SectorFill::Texture => {
+            (None, Some(key))
         }
         _ => (None, None),
     };
-    let changed = line != ui.hovered_line || sector != ui.hovered_sector;
-    ui.hovered_line = line;
-    ui.hovered_sector = sector;
+    let changed = line != tab.hover.line || sector != tab.hover.sector;
+    tab.hover.line = line;
+    tab.hover.sector = sector;
     changed
 }
-fn hide_wall_preview(canvas: &mut CanvasData) {
-    canvas.wall_preview = WallPreview {
-        pinned: canvas.wall_preview.pinned,
-        ..WallPreview::default()
-    };
-    canvas.sector_preview = SectorPreview::default();
+
+fn follow_cursor(tab: &mut MapTab, pos: [f32; 2]) {
+    tab.hover.at = [pos[0] + CURSOR_OFFSET, pos[1] + CURSOR_OFFSET];
 }
-fn follow_cursor(canvas: &mut CanvasData, pos: [f32; 2]) {
-    canvas.wall_preview.x = pos[0] + CURSOR_OFFSET;
-    canvas.wall_preview.y = pos[1] + CURSOR_OFFSET;
+
+pub(super) fn reset(tab: &mut MapTab) {
+    tab.hover = Hover::default();
+    tab.hover_deadline = None;
 }
-pub(crate) fn reset(ui: &mut MapPresentation, state: &EditorSession) {
-    ui.canvas.wall_preview = WallPreview {
-        pinned: state.prefs.preview_mode == PreviewMode::PinnedCorner,
-        ..WallPreview::default()
-    };
-    ui.canvas.sector_preview = SectorPreview::default();
-    ui.hovered_line = None;
-    ui.hovered_sector = None;
-    ui.hover_deadline = None;
-}
-pub(crate) fn handle_hover(ui: &mut MapPresentation, state: &mut EditorSession, pos: [f32; 2]) {
-    if !hoverable(ui, state) {
+
+pub(super) fn handle_hover(tab: &mut MapTab, session: &mut Session, pos: [f32; 2]) {
+    if !hoverable(tab) {
         return;
     }
-    match state.prefs.preview_mode {
+    match session.prefs.preview_mode {
         PreviewMode::OnClick => {}
         PreviewMode::PinnedCorner => {
-            if probe_target(ui, state, pos) {
-                rebuild(ui, state, ui.pixel_ratio);
+            if probe_target(tab, pos) {
+                rebuild(tab, session);
             }
         }
         PreviewMode::HoverDelayed => {
-            let changed = probe_target(ui, state, pos);
-            follow_cursor(&mut ui.canvas, pos);
+            let changed = probe_target(tab, pos);
+            follow_cursor(tab, pos);
             if changed {
-                hide_wall_preview(&mut ui.canvas);
-                ui.hover_deadline = Some(
-                    Instant::now()
-                        + Duration::from_secs_f64(
-                            f64::from(state.prefs.preview_hover_delay_ms.max(0.)) / 1000.,
-                        ),
-                );
+                tab.hover.card = None;
+                let delay = f64::from(session.prefs.preview_hover_delay_ms.max(0.)) / 1000.;
+                tab.hover_deadline = Some(Instant::now() + Duration::from_secs_f64(delay));
             }
         }
     }
 }
-pub(crate) fn handle_pick(ui: &mut MapPresentation, state: &mut EditorSession, pos: [f32; 2]) {
-    if state.prefs.preview_mode != PreviewMode::OnClick || !hoverable(ui, state) {
-        return;
-    }
-    probe_target(ui, state, pos);
-    rebuild(ui, state, ui.pixel_ratio);
-    follow_cursor(&mut ui.canvas, pos);
-}
-pub(crate) fn tick(ui: &mut MapPresentation, state: &mut EditorSession, now: Instant) -> bool {
-    if ui.hover_deadline.is_none_or(|deadline| now < deadline) {
-        return false;
-    }
-    ui.hover_deadline = None;
-    rebuild(ui, state, ui.pixel_ratio);
-    true
-}
-fn rebuild(ui: &mut MapPresentation, state: &mut EditorSession, pixel_ratio: f32) {
-    let canvas = &mut ui.canvas;
-    let Some(key) = ui.hovered_line else {
-        rebuild_sector(ui, state, pixel_ratio);
-        return;
-    };
-    let Some(map) = &state.map_editor.map else {
-        hide_wall_preview(canvas);
-        return;
-    };
-    let Some(line) = map.lines.get(key) else {
-        hide_wall_preview(canvas);
-        return;
-    };
-    // Zero-length: bail before width divisions produce inf/NaN.
-    let width_world = match line_length(map, line) {
-        Some(w) if w > 0.0 => w,
-        _ => {
-            hide_wall_preview(canvas);
-            return;
-        }
-    };
 
+pub(super) fn handle_pick(tab: &mut MapTab, session: &mut Session, pos: [f32; 2]) {
+    if session.prefs.preview_mode != PreviewMode::OnClick || !hoverable(tab) {
+        return;
+    }
+    probe_target(tab, pos);
+    rebuild(tab, session);
+    follow_cursor(tab, pos);
+}
+
+pub(super) fn tick(tab: &mut MapTab, session: &mut Session, now: Instant) {
+    if tab.hover_deadline.is_none_or(|deadline| now < deadline) {
+        return;
+    }
+    tab.hover_deadline = None;
+    rebuild(tab, session);
+}
+
+fn rebuild(tab: &mut MapTab, session: &mut Session) {
+    tab.hover.card = match tab.hover.line {
+        Some(line) => wall_card(tab, session, line),
+        None => sector_card(tab, session),
+    };
+}
+
+fn wall_card(tab: &MapTab, session: &mut Session, key: LineKey) -> Option<Card> {
+    let map = tab.editor.map.as_ref()?;
+    let line = map.lines.get(key)?;
+    // Zero-length: bail before width divisions produce inf/NaN.
+    let width_world = line_length(map, line).filter(|w| *w > 0.0)?;
     let front_bands = side_bands(map, line, &line.front, true);
     let back_bands = line
         .back
         .as_ref()
         .and_then(|b| side_bands(map, line, b, false));
     if front_bands.is_none() && back_bands.is_none() {
-        hide_wall_preview(canvas);
-        return;
+        return None;
     }
-
-    let both_sides = front_bands.is_some() && back_bands.is_some();
-    let width_factor = if both_sides { 0.5 } else { 1.0 };
+    let prefs = &session.prefs;
+    let width_factor = if front_bands.is_some() && back_bands.is_some() {
+        0.5
+    } else {
+        1.0
+    };
     let (min_w, min_h, max_w, max_h) = (
-        state.prefs.wall_preview_min_w * width_factor,
-        state.prefs.wall_preview_min_h,
-        state.prefs.wall_preview_max_w * width_factor,
-        state.prefs.wall_preview_max_h,
+        prefs.wall_preview_min_w * width_factor,
+        prefs.wall_preview_min_h,
+        prefs.wall_preview_max_w * width_factor,
+        prefs.wall_preview_max_h,
     );
-    if !state.ensure_assets() {
-        hide_wall_preview(canvas);
-        return;
+    if !session.ensure_assets() {
+        return None;
     }
-    let assets = state.assets.as_ref().expect("ensured above");
-
     // Shared scale: fit tallest band-stack + line length into max box; floor at min.
     let tallest = [&front_bands, &back_bands]
         .into_iter()
@@ -180,82 +176,43 @@ fn rebuild(ui: &mut MapPresentation, state: &mut EditorSession, pixel_ratio: f32
         .map(|bands| bands.iter().map(|b| b.height).sum::<f32>())
         .fold(0.0f32, f32::max);
     if tallest <= 0.0 {
-        hide_wall_preview(canvas);
-        return;
+        return None;
     }
     let fit = (max_w / width_world).min(max_h / tallest);
     let floor = (min_w / width_world).min(min_h / tallest);
     let px_per_unit = fit.max(floor);
-
-    let front = front_bands
-        .as_deref()
-        .and_then(|b| render_side(assets, b, width_world, px_per_unit, pixel_ratio));
-    let back = back_bands
-        .as_deref()
-        .and_then(|b| render_side(assets, b, width_world, px_per_unit, pixel_ratio));
-
-    canvas.sector_preview = SectorPreview::default();
-    let prev = canvas.wall_preview.clone();
-    canvas.wall_preview = WallPreview {
-        visible: front.is_some() || back.is_some(),
-        front: wall_side(front.as_ref()),
-        back: wall_side(back.as_ref()),
-        ..prev
+    let side = |bands: Option<Vec<WallBand>>| {
+        let bands = bands?;
+        render_side(session, &bands, width_world, px_per_unit, tab.pixel_ratio)
     };
-}
-
-fn wall_side(side: Option<&SidePreview>) -> WallSide {
-    match side {
-        Some(s) => WallSide {
-            visible: true,
-            img: s.image.clone(),
-            w: s.width,
-            h: s.height,
-        },
-        None => WallSide::default(),
-    }
+    let front = side(front_bands);
+    let back = side(back_bands);
+    (front.is_some() || back.is_some()).then_some(Card::Wall {
+        front,
+        back,
+    })
 }
 
 #[expect(
     clippy::cast_possible_truncation,
-    reason = "map and viewport coordinates deliberately use float precision; GPU and image records retain their packed widths"
+    clippy::cast_sign_loss,
+    reason = "a positive logical side becomes a physical texture size"
 )]
-fn rebuild_sector(ui: &mut MapPresentation, state: &mut EditorSession, pixel_ratio: f32) {
-    let canvas = &mut ui.canvas;
-    let Some(sector) = ui
-        .hovered_sector
-        .and_then(|k| state.map_editor.map.as_ref()?.sectors.get(k))
-        .copied()
-    else {
-        hide_wall_preview(canvas);
-        return;
-    };
-
-    let side = state
-        .prefs
+fn sector_card(tab: &MapTab, session: &mut Session) -> Option<Card> {
+    let sector = *tab.editor.map.as_ref()?.sectors.get(tab.hover.sector?)?;
+    let prefs = &session.prefs;
+    let side = prefs
         .wall_preview_max_w
-        .min(state.prefs.wall_preview_max_h / 2.0)
-        .max(32.0);
-    if !state.ensure_assets() {
-        hide_wall_preview(canvas);
-        return;
+        .min(prefs.wall_preview_max_h / 2.0)
+        .max(MIN_SECTOR_SIDE);
+    if !session.ensure_assets() {
+        return None;
     }
-    let assets = state.assets.as_ref().expect("ensured above");
-    let physical = (side * pixel_ratio) as u32;
-    let ceil = render_flat_square(assets, sector.ceil_flat, physical);
-    let floor = render_flat_square(assets, sector.floor_flat, physical);
-
-    canvas.sector_preview = SectorPreview {
-        visible: true,
-        ceil_img: ceil,
-        floor_img: floor,
+    let assets = session.assets.as_ref()?;
+    let physical = (side * tab.pixel_ratio) as u32;
+    Some(Card::Sector {
+        ceiling: render_flat_square(assets, sector.ceil_flat, physical),
+        floor: render_flat_square(assets, sector.floor_flat, physical),
         side,
-    };
-    let prev = canvas.wall_preview.clone();
-    canvas.wall_preview = WallPreview {
-        visible: true,
-        front: WallSide::default(),
-        back: WallSide::default(),
-        ..prev
-    };
+    })
 }

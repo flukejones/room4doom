@@ -1,25 +1,28 @@
-//! Small application-owned vector icons. No font glyphs or external icon assets.
+//! Application-owned vector icons drawn as cached path geometry.
 
-use crate::widgets::Color;
-use gpui::{
-    App, IntoElement, PathBuilder, Pixels, Point, RenderOnce, Window, canvas, point, prelude::*, px,
-};
+use std::cell::Cell;
 
-#[derive(Clone, Copy)]
-pub enum IconName {
+use iced::advanced::graphics::geometry::Renderer as _;
+use iced::advanced::layout::{Layout, Limits};
+use iced::advanced::renderer;
+use iced::advanced::widget::{Meta, Tree, tree};
+use iced::advanced::{Renderer as _, Widget};
+use iced::mouse;
+use iced::widget::canvas::{Cache, Path, Stroke};
+use iced::widget::{Widget as _, text};
+use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
+
+const GRID: f32 = 24.;
+const STROKE_WIDTH: f32 = 1.5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
     ChevronDown,
     ChevronRight,
     Box,
     BoxOpen,
     Image,
     RotateCw,
-    EditorCursor,
-    Crosshair,
-    Dash,
-    Person,
-    SquareDot,
-    Triangle,
-    SelectAll,
     Plus,
     PlayFilled,
     Trash,
@@ -28,82 +31,100 @@ pub enum IconName {
     Check,
 }
 
-#[derive(Clone, Copy)]
-pub enum IconSize {
-    XSmall,
-    Small,
+type Key = (Icon, f32, Color);
+
+struct Glyph {
+    icon: Icon,
+    size: f32,
+    style: fn(&Theme) -> text::Style,
 }
 
-#[derive(IntoElement)]
-pub struct Icon {
-    name: IconName,
-    size: IconSize,
-    color: Option<Color>,
+#[derive(Default)]
+struct State {
+    cache: Cache,
+    key: Cell<Option<Key>>,
 }
-impl Icon {
-    pub fn new(name: IconName) -> Self {
-        Self {
-            name,
-            size: IconSize::Small,
-            color: None,
+
+/// Strokes in an Iced text style's colour; `text::default` inherits the surrounding text colour.
+pub fn icon<'a, M>(icon: Icon, size: f32, style: fn(&Theme) -> text::Style) -> Element<'a, M> {
+    Glyph {
+        icon,
+        size,
+        style,
+    }
+    .boxed()
+}
+
+impl Meta for Glyph {}
+
+impl<M> Widget<M, Theme, Renderer> for Glyph {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fixed(self.size), Length::Fixed(self.size))
+    }
+
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<State>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(State::default())
+    }
+
+    fn layout(&mut self, tree: &mut Tree, _: &Renderer, limits: &Limits) {
+        tree.size = limits.resolve(self.size, self.size, Size::ZERO);
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout,
+        _: mouse::Cursor,
+        _: &Rectangle,
+    ) {
+        let state = tree.state.downcast_ref::<State>();
+        let color = (self.style)(theme).color.unwrap_or(style.text_color);
+        let key = (self.icon, self.size, color);
+        if state.key.replace(Some(key)) != Some(key) {
+            state.cache.clear();
         }
-    }
-    pub fn size(mut self, size: IconSize) -> Self {
-        self.size = size;
-        self
-    }
-    pub fn color(mut self, color: Color) -> Self {
-        self.color = Some(color);
-        self
+        let bounds = layout.bounds();
+        let scale = self.size / GRID;
+        let stroke = Stroke::default().with_color(color).with_width(STROKE_WIDTH);
+        let geometry = state.cache.draw(renderer, bounds.size(), |frame| {
+            for points in self.icon.strokes() {
+                let path = Path::new(|builder| {
+                    let mut points = points
+                        .iter()
+                        .map(|&[x, y]| Point::new(x * scale, y * scale));
+                    if let Some(first) = points.next() {
+                        builder.move_to(first);
+                        for point in points {
+                            builder.line_to(point);
+                        }
+                    }
+                });
+                frame.stroke(&path, stroke);
+            }
+        });
+        renderer.with_translation(Vector::new(bounds.x, bounds.y), |renderer| {
+            renderer.draw_geometry(geometry);
+        });
     }
 }
 
 impl Icon {
-    fn paint(self, bounds: gpui::Bounds<Pixels>, window: &mut Window, cx: &App) {
-        let path = self.build_path(bounds.origin);
-        let color = self
-            .color
-            .map_or_else(|| window.text_style().color, |color| color.resolve(cx));
-        window.paint_path(path, color);
-    }
-
-    fn pixels(&self) -> f32 {
-        match self.size {
-            IconSize::XSmall => 12.,
-            IconSize::Small => 16.,
-        }
-    }
-
-    fn build_path(&self, origin: Point<Pixels>) -> gpui::Path {
-        let size = px(self.pixels());
-        let mut builder = PathBuilder::stroke(px(1.5));
-        builder.translate(origin);
-        let mut stroke = |points: &[[f32; 2]]| {
-            let p = |v: [f32; 2]| point(size * (v[0] / 24.), size * (v[1] / 24.));
-            if let Some((&first, rest)) = points.split_first() {
-                builder.move_to(p(first));
-                for &v in rest {
-                    builder.line_to(p(v));
-                }
-            }
-        };
-        match self.name {
-            IconName::ChevronDown => stroke(&[[6., 9.], [12., 15.], [18., 9.]]),
-            IconName::ChevronRight => stroke(&[[9., 6.], [15., 12.], [9., 18.]]),
-            IconName::Check => stroke(&[[4., 12.], [9., 17.], [20., 5.]]),
-            IconName::Dash => stroke(&[[3., 12.], [21., 12.]]),
-            IconName::Plus | IconName::Crosshair => {
-                stroke(&[[3., 12.], [21., 12.]]);
-                stroke(&[[12., 3.], [12., 21.]]);
-            }
-            IconName::Triangle | IconName::PlayFilled => {
-                stroke(&[[5., 3.], [21., 12.], [5., 21.], [5., 3.]]);
-            }
-            IconName::EditorCursor => {
-                stroke(&[[5., 3.], [19., 13.], [12., 14.], [9., 21.], [5., 3.]]);
-            }
-            IconName::RotateCw => {
-                stroke(&[
+    fn strokes(self) -> &'static [&'static [[f32; 2]]] {
+        match self {
+            Self::ChevronDown => &[&[[6., 9.], [12., 15.], [18., 9.]]],
+            Self::ChevronRight => &[&[[9., 6.], [15., 12.], [9., 18.]]],
+            Self::Check => &[&[[4., 12.], [9., 17.], [20., 5.]]],
+            Self::Plus => &[&[[3., 12.], [21., 12.]], &[[12., 3.], [12., 21.]]],
+            Self::PlayFilled => &[&[[5., 3.], [21., 12.], [5., 21.], [5., 3.]]],
+            Self::RotateCw => &[
+                &[
                     [18., 7.],
                     [14., 3.],
                     [7., 4.],
@@ -111,20 +132,16 @@ impl Icon {
                     [5., 18.],
                     [12., 21.],
                     [19., 17.],
-                ]);
-                stroke(&[[18., 2.], [18., 8.], [12., 8.]]);
-            }
-            IconName::Trash => {
-                stroke(&[[3., 6.], [21., 6.]]);
-                stroke(&[[8., 6.], [8., 3.], [16., 3.], [16., 6.]]);
-                stroke(&[[6., 6.], [7., 21.], [17., 21.], [18., 6.]]);
-            }
-            IconName::Person => {
-                stroke(&[[8., 8.], [8., 3.], [16., 3.], [16., 8.], [8., 8.]]);
-                stroke(&[[4., 21.], [6., 12.], [18., 12.], [20., 21.]]);
-            }
-            IconName::Box | IconName::BoxOpen => {
-                stroke(&[
+                ],
+                &[[18., 2.], [18., 8.], [12., 8.]],
+            ],
+            Self::Trash => &[
+                &[[3., 6.], [21., 6.]],
+                &[[8., 6.], [8., 3.], [16., 3.], [16., 6.]],
+                &[[6., 6.], [7., 21.], [17., 21.], [18., 6.]],
+            ],
+            Self::Box | Self::BoxOpen => &[
+                &[
                     [3., 7.],
                     [12., 2.],
                     [21., 7.],
@@ -134,10 +151,10 @@ impl Icon {
                     [3., 7.],
                     [12., 12.],
                     [21., 7.],
-                ]);
-                stroke(&[[12., 12.], [12., 22.]]);
-            }
-            IconName::Folder => stroke(&[
+                ],
+                &[[12., 12.], [12., 22.]],
+            ],
+            Self::Folder => &[&[
                 [2., 6.],
                 [9., 6.],
                 [12., 9.],
@@ -145,37 +162,19 @@ impl Icon {
                 [22., 20.],
                 [2., 20.],
                 [2., 6.],
-            ]),
-            IconName::FileGeneric => stroke(&[
+            ]],
+            Self::FileGeneric => &[&[
                 [5., 2.],
                 [14., 2.],
                 [20., 8.],
                 [20., 22.],
                 [5., 22.],
                 [5., 2.],
-            ]),
-            IconName::Image => {
-                stroke(&[[3., 3.], [21., 3.], [21., 21.], [3., 21.], [3., 3.]]);
-                stroke(&[[3., 18.], [10., 10.], [15., 15.], [18., 12.], [21., 16.]]);
-            }
-            IconName::SquareDot | IconName::SelectAll => {
-                stroke(&[[3., 3.], [21., 3.], [21., 21.], [3., 21.], [3., 3.]]);
-                stroke(&[[10., 12.], [14., 12.]]);
-            }
+            ]],
+            Self::Image => &[
+                &[[3., 3.], [21., 3.], [21., 21.], [3., 21.], [3., 3.]],
+                &[[3., 18.], [10., 10.], [15., 15.], [18., 12.], [21., 16.]],
+            ],
         }
-        builder.build().expect("fixed icon strokes tessellate")
-    }
-}
-
-impl RenderOnce for Icon {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let size = px(self.pixels());
-        canvas(
-            |_, _, _| (),
-            move |bounds, _, window, cx| self.paint(bounds, window, cx),
-        )
-        .w(size)
-        .h(size)
-        .flex_shrink_0()
     }
 }

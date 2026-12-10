@@ -1,252 +1,310 @@
-//! Wall elevation, texture bands and offset editing.
+//! The wall editor: elevation preview with selectable texture bands, offsets, heights and a texture grid.
 
 pub(crate) mod actions;
 
-use super::*;
-use crate::components::types::{BandRect, GfxEntry, TexSlot};
-use crate::gfx::image::UiImage;
-use gpui::{AvailableSpace, Bounds, canvas, point, size};
+use std::iter;
 
-#[derive(Clone)]
+use iced::widget::image::{FilterMethod, Handle};
+use iced::widget::{
+    self, Column, Container, Image, Row, Stack, Widget as _, container, mouse_area, pin,
+    responsive, space,
+};
+use iced::{Border, ContentFit, Length, Point, Size, Theme};
+use ui_common::draft::{NumberField, number_field};
+use ui_common::metrics::GAP;
+use ui_common::virtual_list::ListScroll;
+use ui_common::widgets::{label, tool_button};
+use ui_common::{Element, form};
+
+use super::{Control, MAP_VALUES, Message as DialogMessage, asset_picker};
+use crate::app::action::Action;
+use crate::app::session::Session;
+use crate::boundary::TexSlot;
+use crate::components::types::GfxEntry;
+use crate::level_editor::LevelEditorState;
+use crate::level_editor::state::Damage;
+use actions::WallEditDraft;
+
+const FIELDS: [WallField; 4] = [
+    WallField::OffsetX,
+    WallField::OffsetY,
+    WallField::Floor,
+    WallField::Ceiling,
+];
+const SELECTED_STROKE: f32 = 2.;
+/// A band boundary: a text-coloured bar with a background-coloured core.
+const BOUNDARY_STROKE: f32 = 3.;
+const BOUNDARY_CORE: f32 = 1.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WallField {
+    OffsetX,
+    OffsetY,
+    Floor,
+    Ceiling,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Message {
+    Side { back: bool },
+    Band(TexSlot),
+    Input(WallField, String),
+    Step(WallField, i32),
+    Submit,
+    Pick(usize),
+}
+
+/// A texture band of the elevation, in logical px from its top at full scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BandRect {
+    pub(crate) y: f32,
+    pub(crate) h: f32,
+    pub(crate) slot: TexSlot,
+}
+
+pub(crate) struct WallFields {
+    offset_x: NumberField,
+    offset_y: NumberField,
+    floor: NumberField,
+    ceiling: NumberField,
+}
+
 pub(crate) struct WallDraft {
-    pub(crate) line_index: i32,
-    pub(crate) side_tab: i32,
+    /// The Back tab is showing.
+    pub(crate) back: bool,
     pub(crate) has_back: bool,
-    pub(crate) wall_img: UiImage,
-    pub(crate) wall_w: f32,
-    pub(crate) wall_h: f32,
+    pub(crate) image: Option<Handle>,
+    /// Logical size of the elevation at full scale.
+    pub(crate) size: Size,
+    /// Display scale `image` was rendered for.
+    pub(crate) ratio: f32,
     pub(crate) bands: Vec<BandRect>,
     pub(crate) selected_slot: TexSlot,
     pub(crate) textures: Vec<GfxEntry>,
-    pub(crate) active_index: i32,
-    pub(crate) xoff: i32,
-    pub(crate) yoff: i32,
-    pub(crate) floor_h: i32,
-    pub(crate) ceil_h: i32,
+    pub(crate) active_index: Option<usize>,
+    pub(crate) fields: WallFields,
+    pub(crate) edit: Option<WallEditDraft>,
+}
+
+impl From<Message> for DialogMessage {
+    fn from(message: Message) -> Self {
+        Self::Control(Control::Wall(message))
+    }
+}
+
+impl WallField {
+    pub(crate) fn id(self) -> widget::Id {
+        widget::Id::new(match self {
+            Self::OffsetX => "dialog-wall-offset-x",
+            Self::OffsetY => "dialog-wall-offset-y",
+            Self::Floor => "dialog-wall-floor",
+            Self::Ceiling => "dialog-wall-ceiling",
+        })
+    }
+
+    pub(super) fn from_id(id: &widget::Id) -> Option<Self> {
+        FIELDS.into_iter().find(|field| field.id() == *id)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::OffsetX => "Offset X",
+            Self::OffsetY => "Offset Y",
+            Self::Floor => "Floor height",
+            Self::Ceiling => "Ceiling height",
+        }
+    }
+}
+
+impl Default for WallFields {
+    fn default() -> Self {
+        Self {
+            offset_x: NumberField::new(0, MAP_VALUES),
+            offset_y: NumberField::new(0, MAP_VALUES),
+            floor: NumberField::new(0, MAP_VALUES),
+            ceiling: NumberField::new(0, MAP_VALUES),
+        }
+    }
+}
+
+impl WallFields {
+    fn get(&self, field: WallField) -> &NumberField {
+        match field {
+            WallField::OffsetX => &self.offset_x,
+            WallField::OffsetY => &self.offset_y,
+            WallField::Floor => &self.floor,
+            WallField::Ceiling => &self.ceiling,
+        }
+    }
+
+    pub(super) fn get_mut(&mut self, field: WallField) -> &mut NumberField {
+        match field {
+            WallField::OffsetX => &mut self.offset_x,
+            WallField::OffsetY => &mut self.offset_y,
+            WallField::Floor => &mut self.floor,
+            WallField::Ceiling => &mut self.ceiling,
+        }
+    }
 }
 
 impl Default for WallDraft {
     fn default() -> Self {
         Self {
-            line_index: -1,
-            side_tab: 0,
+            back: false,
             has_back: false,
-            wall_img: Default::default(),
-            wall_w: Default::default(),
-            wall_h: Default::default(),
-            bands: Default::default(),
-            selected_slot: Default::default(),
-            textures: Default::default(),
-            active_index: -1,
-            xoff: Default::default(),
-            yoff: Default::default(),
-            floor_h: Default::default(),
-            ceil_h: Default::default(),
+            image: None,
+            size: Size::ZERO,
+            ratio: 1.,
+            bands: Vec::new(),
+            selected_slot: TexSlot::FrontMid,
+            textures: Vec::new(),
+            active_index: None,
+            fields: WallFields::default(),
+            edit: None,
         }
     }
 }
 
-impl DialogsView {
-    pub(super) fn wall_editor(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let draft = &self.drafts.wall;
-        let side = cx.listener(|this, index: &usize, _, cx| {
-            this.drafts.wall.side_tab = row_index(*index);
-            actions::side_changed(&mut this.drafts, &this.shared.borrow());
-            cx.notify();
-        });
-        let tabs = if draft.has_back {
-            self.forms.segmented(
-                "wall-side",
-                ["Front", "Back"],
-                usize::try_from(draft.side_tab).unwrap_or(0),
-                side,
-            )
+pub(super) fn view<'a>(wall: &'a WallDraft, scroll: &'a ListScroll) -> Element<'a, DialogMessage> {
+    let side = |back: bool, name: &'a str| {
+        tool_button(label(name).boxed(), wall.back == back)
+            .on_press(DialogMessage::from(Message::Side {
+                back,
+            }))
+            .boxed()
+    };
+    let mut sides = vec![side(false, "Front")];
+    if wall.has_back {
+        sides.push(side(true, "Back"));
+    }
+    let preview = responsive(move |bounds| elevation(wall, bounds)).boxed();
+    let fields = FIELDS.map(|field| {
+        let control = number_field(
+            field.id(),
+            wall.fields.get(field),
+            move |text| DialogMessage::from(Message::Input(field, text)),
+            move |delta| DialogMessage::from(Message::Step(field, delta)),
+            DialogMessage::from(Message::Submit),
+        );
+        form::field(field.label(), control)
+    });
+    let editing = Column::with_children(iter::once(preview).chain(fields))
+        .spacing(GAP)
+        .width(Length::FillPortion(9))
+        .height(Length::Fill);
+    let textures = asset_picker::grid(scroll, &wall.textures, wall.active_index, |index| {
+        DialogMessage::from(Message::Pick(index))
+    });
+    let textures = Container::new(textures)
+        .width(Length::FillPortion(11))
+        .height(Length::Fill);
+    let body = Row::with_children([editing.boxed(), textures.boxed()])
+        .spacing(GAP)
+        .height(Length::Fill);
+    Column::with_children([Row::with_children(sides).spacing(GAP).boxed(), body.boxed()])
+        .spacing(GAP)
+        .height(Length::Fill)
+        .boxed()
+}
+
+/// Leaving a field for another side or band first writes what it holds.
+pub(super) fn update(
+    draft: &mut WallDraft,
+    session: &mut Session,
+    editor: &mut LevelEditorState,
+    message: Message,
+) -> (Damage, Action) {
+    match message {
+        Message::Side {
+            back,
+        } => {
+            let committed = actions::commit(draft, session, editor);
+            actions::side_changed(draft, session, editor, back);
+            (committed, Action::None)
+        }
+        Message::Band(slot) => {
+            let committed = actions::commit(draft, session, editor);
+            actions::select_band(draft, slot);
+            (committed, Action::None)
+        }
+        Message::Input(field, text) => {
+            draft.fields.get_mut(field).input(text);
+            (Damage::None, Action::None)
+        }
+        Message::Step(field, delta) => (
+            actions::step(draft, session, editor, field, delta),
+            Action::None,
+        ),
+        Message::Submit => (actions::commit(draft, session, editor), Action::Unfocus),
+        Message::Pick(index) => (
+            actions::pick_texture(draft, session, editor, index),
+            Action::None,
+        ),
+    }
+}
+
+/// The elevation fitted to `bounds`, centred across and never enlarged; a press selects the band under it.
+fn elevation(wall: &WallDraft, bounds: Size) -> Element<'_, DialogMessage> {
+    let Some(image) = &wall.image else {
+        return space().boxed();
+    };
+    let scale = (bounds.width / wall.size.width.max(1.))
+        .min(bounds.height / wall.size.height.max(1.))
+        .clamp(0., 1.);
+    let size = wall.size * scale;
+    let origin = Point::new((bounds.width - size.width) / 2., 0.);
+    let picture = Image::new(image.clone())
+        .width(size.width)
+        .height(size.height)
+        .content_fit(ContentFit::Fill)
+        .filter_method(FilterMethod::Nearest);
+    let bands = Column::with_children(wall.bands.iter().map(|band| {
+        let cell = Container::new(space())
+            .width(size.width)
+            .height(band.h * scale);
+        let cell = if band.slot == wall.selected_slot {
+            cell.style(selected_band)
         } else {
-            self.forms.segmented("wall-side", ["Front"], 0, side)
+            cell
         };
-        let mut fields = div().flex().flex_col().flex_none().gap_2();
-        macro_rules! field {
-            ($id:literal,$label:literal,$field:ident,$command:ident) => {
-                fields = fields.child(self.forms.field(
-                    $id,
-                    $label,
-                    draft.$field.to_string(),
-                    cx.listener(|this, value: &String, _, cx| {
-                        if let Ok(n) = value.parse() {
-                            this.drafts.wall.$field = n;
-                            let damage =
-                                actions::$command(&mut this.drafts, &mut this.shared.borrow_mut());
-                            Self::emit_damage(damage, cx);
-                        }
-                    }),
-                    |_, _, _| {},
-                    window,
-                    cx,
-                ));
-            };
-        }
-        field!("wall-xoff", "Offset X", xoff, offset_changed);
-        field!("wall-yoff", "Offset Y", yoff, offset_changed);
-        field!("wall-floor", "Floor height", floor_h, height_changed);
-        field!("wall-ceil", "Ceiling height", ceil_h, height_changed);
+        mouse_area(cell)
+            .on_press(DialogMessage::from(Message::Band(band.slot)))
+            .boxed()
+    }));
+    let mut layers: Vec<Element<'_, DialogMessage>> = vec![
+        pin(picture).position(origin).boxed(),
+        pin(bands).position(origin).boxed(),
+    ];
+    layers.extend(wall.bands.iter().skip(1).map(|band| {
+        let core = Container::new(space())
+            .width(Length::Fill)
+            .height(BOUNDARY_CORE)
+            .style(boundary_core);
+        let bar = Container::new(core)
+            .width(size.width)
+            .center_y(BOUNDARY_STROKE)
+            .style(boundary_bar);
+        let y = origin.y + band.y * scale - BOUNDARY_STROKE / 2.;
+        pin(bar).position(Point::new(origin.x, y)).boxed()
+    }));
+    Stack::with_children(layers)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .boxed()
+}
 
-        let width = self.popup_geom(PopupId::WallEdit).w - 24.;
-        let preview_width = ((width - 12.) * 0.45).min(360.);
-        let grid = self.asset_grid(
-            "wall",
-            |this| &this.drafts.wall.textures,
-            self.drafts.wall.active_index,
-            width - preview_width - 12.,
-            cx,
-            Self::pick_wall_texture,
-        );
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .gap_2()
-            .child(div().flex_none().child(tabs))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_shrink_0()
-                            .w(px(preview_width))
-                            .min_h_0()
-                            .gap_2()
-                            .child(
-                                canvas(
-                                    cx.processor(|this, bounds: Bounds<Pixels>, window, cx| {
-                                        this.wall_preview(bounds, window, cx)
-                                    }),
-                                    |_, mut preview, window, cx| preview.paint(window, cx),
-                                )
-                                .flex_1()
-                                .min_h_0()
-                                .w_full(),
-                            )
-                            .child(fields),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .child(grid),
-                    ),
-            )
-            .into_any_element()
-    }
+fn selected_band(theme: &Theme) -> container::Style {
+    container::Style::default().border(Border {
+        color: theme.palette().primary.base.color,
+        width: SELECTED_STROKE,
+        ..Border::default()
+    })
+}
 
-    fn wall_preview(
-        &mut self,
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let draft = &self.drafts.wall;
-        let width = draft.wall_w.max(1.);
-        let height = draft.wall_h.max(1.);
-        let scale = (f32::from(bounds.size.width) / width)
-            .min(f32::from(bounds.size.height) / height)
-            .clamp(0., 1.);
-        let image = self.forms.image("wall-editor", draft.wall_img.clone());
-        let mut preview = div()
-            .debug_selector(|| "wall-preview".into())
-            .relative()
-            .w(px(width * scale))
-            .h(px(height * scale))
-            .children(image);
-        for (i, band) in draft.bands.iter().enumerate() {
-            let slot = band.slot;
-            let inputs = self.forms.inputs.clone();
-            let focus = self.forms.focus.clone();
-            let callback = cx.listener(move |this, _, _, cx| {
-                actions::select_band(&mut this.drafts, slot);
-                cx.notify();
-            });
-            preview = preview.child(
-                div()
-                    .absolute()
-                    .top(px(band.y * scale))
-                    .left_0()
-                    .w_full()
-                    .h(px(band.h * scale))
-                    .child(
-                        Button::new(("wall-band", i), "")
-                            .tab_index(0_isize)
-                            .full_width()
-                            .height(px(band.h * scale))
-                            .style(ButtonStyle::Transparent)
-                            .selected_style(ButtonStyle::Transparent)
-                            .toggle_state(slot == draft.selected_slot)
-                            .aria_label(format!("{slot:?} wall texture"))
-                            .on_click(move |event, window, cx| {
-                                if flush_input_registry(&inputs, window, cx) {
-                                    window.focus(&focus, cx);
-                                }
-                                callback(event, window, cx);
-                            }),
-                    )
-                    .when(slot == draft.selected_slot, |band| {
-                        band.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .border_2()
-                                .border_color(cx.theme().colors().border_focused),
-                        )
-                    }),
-            );
-        }
-        // Paint boundaries last, above both the textures and the band controls.
-        for band in draft.bands.iter().skip(1) {
-            preview = preview.child(
-                div()
-                    .absolute()
-                    .top(px(band.y * scale - 1.))
-                    .left_0()
-                    .w_full()
-                    .h(px(3.))
-                    .bg(cx.theme().colors().text)
-                    .child(div().w_full().h(px(1.)).bg(cx.theme().colors().background)),
-            );
-        }
-        let mut preview = preview.into_any_element();
-        let extent = preview.layout_as_root(
-            size(
-                AvailableSpace::Definite(bounds.size.width),
-                AvailableSpace::Definite(bounds.size.height),
-            ),
-            window,
-            cx,
-        );
-        preview.prepaint_at(
-            point(
-                bounds.left() + (bounds.size.width - extent.width) / 2.,
-                bounds.top(),
-            ),
-            window,
-            cx,
-        );
-        preview
-    }
+fn boundary_bar(theme: &Theme) -> container::Style {
+    container::background(theme.palette().background.base.text)
+}
 
-    fn pick_wall_texture(&mut self, name: &str, cx: &mut Context<Self>) {
-        let damage = actions::pick_texture(&mut self.drafts, &mut self.shared.borrow_mut(), name);
-        Self::emit_damage(damage, cx);
-    }
+fn boundary_core(theme: &Theme) -> container::Style {
+    container::background(theme.palette().background.base.color)
 }

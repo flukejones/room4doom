@@ -66,44 +66,55 @@ check-fmt:
 lint: lint-editor-patterns
 	cargo clippy --workspace --all-targets -- -D warnings
 
-# Grep-based lint for editor anti-patterns the compiler can't catch (the rules
-# in CODE_REVIEW.md). Fails when a pattern reappears outside its allowed home.
+# Grep-based lint for editor and tool UI anti-patterns the compiler can't catch
+# (the rules in CODE_REVIEW.md). Fails when a pattern appears outside its allowed home.
 lint-editor-patterns:
 	#!/usr/bin/env sh
 	set -e
 	fail=0
 
 	# $1 ripgrep pattern, $2 file glob, $3 exclude regex (or '$^' for none),
-	# $4 message. Fires when the pattern survives the exclude.
+	# $4 message, then the paths to search. Fires when a match survives the exclude or rg errors.
 	check() {
-		hits=$(rg -n "$1" tools/editor -g "$2" | grep -vE "$3" || true)
+		pattern=$1 glob=$2 exclude=$3 message=$4
+		shift 4
+		found=$(rg -n "$pattern" -g "$glob" "$@") && rc=0 || rc=$?
+		if [ "$rc" -gt 1 ]; then
+			echo "✗ rg failed (exit $rc): $message"
+			fail=1
+			return
+		fi
+		hits=$(printf '%s\n' "$found" | grep -vE "$exclude" || true)
 		if [ -n "$hits" ]; then
-			echo "✗ $4"
+			echo "✗ $message"
 			echo "$hits"
 			fail=1
 		fi
 	}
 
-	# Native UI chrome uses the active palette, including hover preview cards.
-	check '\.(bg|text_color|border_color)\((gpui::)?(rgba|rgb)\(0x[0-9a-fA-F]' '*.rs' \
-		'theme\.rs|render/style\.rs' \
-		'Hardcoded UI colour — use an active theme token'
+	# UI colours come from the iced::Theme palette; appearance.rs converts canvas bytes, data.rs averages WAD flats.
+	check 'Color::from_rgba?8\(|color!\(' '*.rs' '^tools/ui-common/src/appearance\.rs:|^tools/bsp-viewer/src/viewer/data\.rs:' \
+		'Iced colour literal — use an iced::Theme palette role' \
+		tools/editor tools/ui-common tools/bsp-viewer tools/voxel-viewer
 
 	# Silent Sender::send — drops the worker result with no trace.
 	check 'let _ = [^;]*\.send\(' '*.rs' '\$^' \
-		'Silent channel send — handle the Err (log::warn!), not let _ = .send()'
+		'Silent channel send — handle the Err (log::warn!), not let _ = .send()' \
+		tools/editor
 
-	# Animation deadlines belong to native entities; global timer registries are forbidden.
-	check 'static [A-Z_]+: *Timer' '*.rs' \
+	# Global deadline registries are forbidden.
+	check 'static (mut )?[A-Z0-9_]+: .*Instant' '*.rs' \
 		'\$^' \
-		'UI Timer in static/thread_local — keep deadlines on their owning entity'
+		'Deadline in static/thread_local — keep deadlines on the state that owns them' \
+		tools/editor
 
 	# Inline multi-segment crate:: path outside a use statement. Excludes `use`
 	# lines (any visibility: pub, pub(crate), pub(super)) and doc-comment
 	# intra-doc links (`///`, `//!`), where a multi-segment path is the idiomatic
 	# link form, not a code-site qualifier.
 	check 'crate::[a-z_]+::[A-Za-z]' '*.rs' ':[0-9]+:[[:space:]]*(pub(\((crate|super)\))? )?use |:[0-9]+:[[:space:]]*//[/!]' \
-		'Inline multi-segment crate:: path — hoist a use import (single-segment crate::/super:: is fine)'
+		'Inline multi-segment crate:: path — hoist a use import (single-segment crate::/super:: is fine)' \
+		tools/editor
 
 	[ "$fail" -eq 0 ] && echo "lint-editor-patterns ok" || { echo "lint-editor-patterns failed (see CODE_REVIEW.md)"; exit 1; }
 

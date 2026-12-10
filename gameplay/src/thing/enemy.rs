@@ -641,11 +641,7 @@ fn vile_raise_check(actor: &MapObject, obj: &mut MapObject) -> bool {
     let mut ctrl = SubSectorMinMax::default();
     let check = obj.p_check_position(obj.x, obj.y, &mut ctrl);
     obj.height = old_height;
-    if !check {
-        return true;
-    }
-
-    false
+    !check
 }
 
 pub(crate) fn a_vilechase(actor: &mut MapObject) {

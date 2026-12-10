@@ -1,32 +1,69 @@
-//! Project/WAD lifecycle: open, load, save, close.
+//! Project/WAD lifecycle: open, load, save, close. Native prompts run in the caller first.
 
-use std::cell::RefCell;
-use std::path::Path;
-use std::rc::Rc;
+use std::path::{Path, PathBuf};
 
 use editor_core::{EditorMap, Project, import_wad_map, load_map_ron, save_map_ron};
 use rbsp::wad_io::find_maps;
 use wad::WadData;
 
-use crate::Options;
-use crate::app::preferences as prefs;
-use crate::app::session::EditorSession;
+use crate::app::preferences::{self as prefs, EditorPreferences};
+use crate::app::session::Session;
 use crate::level_editor::LevelEditorState;
+use crate::tabs::map_editor::MapTab;
 
-/// Refresh unresolved resource data after the working set changes.
-pub(crate) fn refresh_resources(state: &mut EditorSession) {
-    state.refresh_missing_resources();
+/// A warning the user must see; the caller shows it natively.
+#[derive(Clone, Copy)]
+pub(crate) struct Notice {
+    pub(crate) title: &'static str,
+    pub(crate) message: &'static str,
 }
 
-#[derive(Clone, Copy, Default)]
+/// Where opening a WAD leads.
 pub(crate) enum OpenWad {
-    #[default]
     None,
-    MapLoaded,
+    /// One map to open, requested or the WAD's only one.
+    Map(String),
     ChooseMap,
 }
 
-pub(crate) fn open_project(shared: &Rc<RefCell<EditorSession>>, dir: &Path) {
+/// Outcome of routing a WAD file through [`load_wad_file`].
+pub(crate) enum WadLoad {
+    /// File became the project IWAD (draft created if needed).
+    Iwad,
+    /// File registered as a PWAD.
+    Pwad,
+    /// Already loaded; nothing changed.
+    Skipped,
+    /// A loading rule rejected the file.
+    Refused(Notice),
+}
+
+/// Outcome of [`save_project`].
+pub(crate) enum Save {
+    Saved,
+    Failed,
+    /// A draft project needs a folder; continue with [`save_project_at`].
+    NeedsFolder,
+}
+
+/// An editor carrying the persisted grid and snap preferences.
+pub(crate) fn editor_from_prefs(prefs: &EditorPreferences) -> LevelEditorState {
+    let mut editor = LevelEditorState::new();
+    editor.grid = prefs.grid.max(1);
+    editor.snap = prefs.snap;
+    editor.snap_to_vertex = prefs.snap_to_vertex;
+    editor.snap_to_line = prefs.snap_to_line;
+    editor.angle_snap = prefs.angle_snap;
+    editor
+}
+
+/// Start a new document lifetime: the session generation plus the map tab's per-document state.
+pub(crate) fn reset_document(session: &mut Session, map: &mut MapTab) {
+    session.reset_map();
+    map.reset_document();
+}
+
+pub(crate) fn open_project(session: &mut Session, map: &mut MapTab, dir: &Path) {
     let project = match Project::load(dir) {
         Ok(project) => project,
         Err(e) => {
@@ -35,16 +72,16 @@ pub(crate) fn open_project(shared: &Rc<RefCell<EditorSession>>, dir: &Path) {
         }
     };
     let last_map = project.settings.last_map.clone();
-    adopt_project(shared, project, Some(&dir.display().to_string()));
+    adopt_project(session, map, project, Some(&dir.display().to_string()));
     if let Some(name) = last_map {
-        open_project_map(shared, &name);
+        open_project_map(session, map, &name);
     }
 }
 
 /// Import a legacy DoomEd `.dpr` (not added to recent list).
-pub(crate) fn import_dpr(shared: &Rc<RefCell<EditorSession>>, path: &Path) {
+pub(crate) fn import_dpr(session: &mut Session, map: &mut MapTab, path: &Path) {
     match Project::load_dpr(path) {
-        Ok(project) => adopt_project(shared, project, None),
+        Ok(project) => adopt_project(session, map, project, None),
         Err(e) => log::error!("import {}: {e}", path.display()),
     }
 }
@@ -53,11 +90,10 @@ pub(crate) fn import_dpr(shared: &Rc<RefCell<EditorSession>>, path: &Path) {
     clippy::cast_possible_truncation,
     reason = "map and viewport coordinates deliberately use float precision; GPU and image records retain their packed widths"
 )]
-fn adopt_project(shared: &Rc<RefCell<EditorSession>>, project: Project, recent: Option<&str>) {
-    let state = &mut *shared.borrow_mut();
+fn adopt_project(session: &mut Session, map: &mut MapTab, project: Project, recent: Option<&str>) {
     for thing in &project.things {
         let to_byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0) as u8;
-        state.map_editor.thing_colors.insert(
+        map.editor.thing_colors.insert(
             thing.value,
             [
                 to_byte(thing.color[0]),
@@ -67,154 +103,124 @@ fn adopt_project(shared: &Rc<RefCell<EditorSession>>, project: Project, recent: 
             ],
         );
     }
-    if state.iwad.is_none() {
-        state.set_iwad(project.settings.iwad.clone());
+    if session.iwad.is_none() {
+        session.set_iwad(project.settings.iwad.clone());
     }
-    state.pwads = project.settings.pwads.clone();
+    session.pwads = project.settings.pwads.clone();
     match project.dir() {
         Some(dir) => log::info!("opened project {}", dir.display()),
         None => log::info!("opened draft project"),
     }
-    state.project = Some(project);
-    state.map_editor.clear_map();
-    state.reset_map();
-    state.invalidate_wad_caches();
+    session.project = Some(project);
+    map.editor.clear_map();
+    reset_document(session, map);
+    session.invalidate_wad_caches();
     if let Some(recent) = recent {
-        prefs::push_recent_project(&mut state.prefs, recent);
+        prefs::push_recent_project(&mut session.prefs, recent);
     }
-    if let Err(e) = prefs::save_prefs(&state.prefs) {
-        log::warn!("saving prefs: {e}");
-    }
+    session.save_prefs();
 }
 
 /// Create in-memory draft project from open IWAD if none exists. Requires `ensure_wad`.
-fn ensure_draft_project(state: &mut EditorSession) {
-    if state.project.is_some() {
+fn ensure_draft_project(session: &mut Session) {
+    if session.project.is_some() {
         return;
     }
-    let Some(iwad) = state.iwad.clone() else {
+    let Some(iwad) = session.iwad.clone() else {
         return;
     };
-    let wad = state.wad_data.as_ref().expect("ensure_wad ran");
-    state.project = Some(Project::draft(&iwad, wad));
+    let wad = session.wad_data.as_ref().expect("ensure_wad ran");
+    session.project = Some(Project::draft(&iwad, wad));
 }
 
-fn open_project_map(shared: &Rc<RefCell<EditorSession>>, name: &str) {
-    let path = {
-        let state = shared.borrow();
-        let Some(project) = &state.project else {
-            return;
-        };
-        let Some(path) = project.map_ron_path(name) else {
-            return;
-        };
-        path
+fn open_project_map(session: &mut Session, map: &mut MapTab, name: &str) {
+    let Some(path) = session
+        .project
+        .as_ref()
+        .and_then(|project| project.map_ron_path(name))
+    else {
+        return;
     };
     match load_map_ron(&path) {
-        Ok(map) => {
-            load_into(shared, map, name);
-        }
+        Ok(document) => load_into(session, map, document, name),
         Err(e) => log::error!("open map {}: {e}", path.display()),
     }
 }
 
-pub(crate) fn open_from_options(shared: &Rc<RefCell<EditorSession>>, options: &Options) -> OpenWad {
-    if options.iwad.is_none() {
+/// Apply `--pwad` and `--map` after `--iwad`; refusals come back for the caller to show.
+pub(crate) fn open_from_options(
+    session: &mut Session,
+    pwads: &[PathBuf],
+    requested: Option<&str>,
+) -> (OpenWad, Vec<Notice>) {
+    let mut notices = Vec::new();
+    for pwad in pwads {
+        match load_wad_file(session, pwad) {
+            WadLoad::Iwad | WadLoad::Pwad => {}
+            WadLoad::Skipped => log::warn!("ignored --pwad {}", pwad.display()),
+            WadLoad::Refused(notice) => {
+                log::warn!("ignored --pwad {}", pwad.display());
+                notices.push(notice);
+            }
+        }
+    }
+    (open_wad(session, requested), notices)
+}
+
+/// Pick the map to open from the WAD set, or ask for the map chooser.
+pub(crate) fn open_wad(session: &mut Session, requested: Option<&str>) -> OpenWad {
+    if !session.ensure_wad() {
         return OpenWad::None;
     }
-    for pwad in &options.pwad {
-        if matches!(load_wad_file(shared, pwad), WadLoad::Skipped) {
-            log::warn!("ignored --pwad {}", pwad.display());
-        }
+    ensure_draft_project(session);
+    let maps = find_maps(session.wad_data.as_ref().expect("ensured above"));
+    if let Some(name) = requested.or_else(|| (maps.len() == 1).then(|| maps[0].as_str())) {
+        OpenWad::Map(name.to_owned())
+    } else {
+        session.wad_maps = maps;
+        OpenWad::ChooseMap
     }
-    open_wad(shared, options.map.as_deref())
-}
-
-/// Load a requested map, or return a request for the native map chooser.
-pub(crate) fn open_wad(shared: &Rc<RefCell<EditorSession>>, requested: Option<&str>) -> OpenWad {
-    let maps = {
-        let state = &mut *shared.borrow_mut();
-        if !state.ensure_wad() {
-            return OpenWad::None;
-        }
-        ensure_draft_project(state);
-        find_maps(state.wad_data.as_ref().expect("ensured above"))
-    };
-    match requested.or_else(|| (maps.len() == 1).then(|| maps[0].as_str())) {
-        Some(name) if open_wad_map(shared, name) => OpenWad::MapLoaded,
-        Some(_) => OpenWad::None,
-        None => {
-            shared.borrow_mut().wad_maps = maps;
-            OpenWad::ChooseMap
-        }
-    }
-}
-
-/// Outcome of routing a WAD file through [`load_wad_file`].
-pub(crate) enum WadLoad {
-    /// File became the project IWAD (draft created if needed).
-    Iwad,
-    /// File registered as a PWAD.
-    Pwad,
-    /// No change: already loaded or rule rejected it (user notified).
-    Skipped,
-}
-
-fn notify(title: &str, message: &str) {
-    rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Warning)
-        .set_title(title)
-        .set_description(message)
-        .set_buttons(rfd::MessageButtons::Ok)
-        .show();
 }
 
 /// Classify WAD by header: IWAD sets project base (one only); PWAD appends (requires IWAD).
-pub(crate) fn load_wad_file(shared: &Rc<RefCell<EditorSession>>, path: &Path) -> WadLoad {
+pub(crate) fn load_wad_file(session: &mut Session, path: &Path) -> WadLoad {
     let is_iwad = WadData::file_wad_type(path).as_deref() == Some("IWAD");
-    // A timer tic firing during the modal borrows EditorSession; never hold it across notify().
-    let has_iwad = shared.borrow().iwad.is_some();
-
     if is_iwad {
-        if has_iwad {
-            notify(
-                "IWAD already loaded",
-                "An IWAD is already loaded for this project. Close the project to \
-                 use a different IWAD.",
-            );
-            return WadLoad::Skipped;
+        if session.iwad.is_some() {
+            return WadLoad::Refused(Notice {
+                title: "IWAD already loaded",
+                message: "An IWAD is already loaded for this project. Close the project to \
+                          use a different IWAD.",
+            });
         }
-        let state = &mut *shared.borrow_mut();
-        state.set_iwad(path.to_path_buf());
-        if state.project.is_none() {
-            state.project = Some(Project::draft(path, &WadData::new(path)));
+        session.set_iwad(path.to_path_buf());
+        if session.project.is_none() {
+            session.project = Some(Project::draft(path, &WadData::new(path)));
         }
         return WadLoad::Iwad;
     }
-
-    if !has_iwad {
-        notify(
-            "Load an IWAD first",
-            "A PWAD adds to an IWAD. Open an IWAD before loading PWADs.",
-        );
-        return WadLoad::Skipped;
+    if session.iwad.is_none() {
+        return WadLoad::Refused(Notice {
+            title: "Load an IWAD first",
+            message: "A PWAD adds to an IWAD. Open an IWAD before loading PWADs.",
+        });
     }
-    if !shared.borrow_mut().add_pwad(path.to_path_buf()) {
-        return WadLoad::Skipped;
+    if session.add_pwad(path.to_path_buf()) {
+        WadLoad::Pwad
+    } else {
+        WadLoad::Skipped
     }
-    WadLoad::Pwad
 }
 
-pub(crate) fn open_wad_map(shared: &Rc<RefCell<EditorSession>>, name: &str) -> bool {
-    let imported = {
-        let state = &mut *shared.borrow_mut();
-        if !state.ensure_wad() {
-            return false;
+pub(crate) fn open_wad_map(session: &mut Session, map: &mut MapTab, name: &str) -> bool {
+    if !session.ensure_wad() {
+        return false;
+    }
+    match import_wad_map(session.wad_data.as_ref().expect("ensured above"), name) {
+        Ok(document) => {
+            load_into(session, map, document, name);
+            true
         }
-        import_wad_map(state.wad_data.as_ref().expect("ensured above"), name)
-    };
-    match imported {
-        Ok(map) => load_into(shared, map, name),
         Err(e) => {
             log::error!("import {name}: {e}");
             false
@@ -222,176 +228,99 @@ pub(crate) fn open_wad_map(shared: &Rc<RefCell<EditorSession>>, name: &str) -> b
     }
 }
 
-/// Replace open map. Returns `false` if unsaved-changes guard cancelled.
-pub(crate) fn load_into(shared: &Rc<RefCell<EditorSession>>, map: EditorMap, name: &str) -> bool {
-    let map_dirty = shared.borrow().map_editor.dirty;
-    if map_dirty && !prompt_discard(shared) {
+/// Replace the open map; the caller has already guarded unsaved changes.
+pub(crate) fn load_into(session: &mut Session, map: &mut MapTab, document: EditorMap, name: &str) {
+    reset_document(session, map);
+    map.editor.load_map(document, name);
+    session.missing_resources = session.missing_resources(map.editor.map.as_ref());
+}
+
+/// Save working assets and the optional map, unless a draft project still needs a folder.
+pub(crate) fn save_project(session: &mut Session, editor: &mut LevelEditorState) -> Save {
+    if session.project.is_none() {
+        if !session.ensure_wad() {
+            return Save::Failed;
+        }
+        ensure_draft_project(session);
+    }
+    if session.project.as_ref().is_none_or(Project::is_draft) {
+        return Save::NeedsFolder;
+    }
+    if write_project_files(session, editor) {
+        Save::Saved
+    } else {
+        Save::Failed
+    }
+}
+
+/// Materialise the draft project in `dir`, then save into it.
+pub(crate) fn save_project_at(
+    session: &mut Session,
+    editor: &mut LevelEditorState,
+    dir: &Path,
+) -> bool {
+    sync_project_assets(session);
+    let Some(project) = session.project.as_mut() else {
+        log::error!("create project: no IWAD loaded");
+        return false;
+    };
+    if let Err(e) = project.materialise_at(dir) {
+        log::error!("create project {}: {e}", dir.display());
         return false;
     }
-    {
-        let mut state = shared.borrow_mut();
-        state.reset_map();
-        state.map_editor.load_map(map, name);
-        refresh_resources(&mut state);
-    }
-    true
+    prefs::push_recent_project(&mut session.prefs, &dir.display().to_string());
+    write_project_files(session, editor)
 }
 
-/// `true` when safe to replace the document or resources. Prompts for unsaved map or asset edits.
-pub(crate) fn confirm_discard(shared: &Rc<RefCell<EditorSession>>) -> bool {
-    let dirty = {
-        let state = shared.borrow();
-        state.map_editor.dirty || state.assets_dirty
-    };
-    if !dirty {
-        return true;
-    }
-    prompt_discard(shared)
-}
-
-fn prompt_discard(shared: &Rc<RefCell<EditorSession>>) -> bool {
-    let identity = shared.borrow().identity();
-    let choice = rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Warning)
-        .set_title("Unsaved changes")
-        .set_description("The project has unsaved changes. Save them?")
-        .set_buttons(rfd::MessageButtons::YesNoCancel)
-        .show();
-    if shared.borrow().identity() != identity {
-        return false;
-    }
-    match choice {
-        rfd::MessageDialogResult::Yes => save_project(shared),
-        rfd::MessageDialogResult::No => true,
-        _ => false,
-    }
-}
-
-/// Save working assets and the optional map. Prompts for a folder for an unsaved project.
-pub(crate) fn save_project(shared: &Rc<RefCell<EditorSession>>) -> bool {
-    let identity = shared.borrow().identity();
-    let needs_folder = {
-        let mut state = shared.borrow_mut();
-        if state.project.is_none() {
-            if !state.ensure_wad() {
-                return false;
-            }
-            ensure_draft_project(&mut state);
-        }
-        state.project.as_ref().is_none_or(Project::is_draft)
-    };
-    if needs_folder {
-        let Some(dir) = rfd::FileDialog::new()
-            .set_title("Choose a project folder")
-            .pick_folder()
-        else {
-            return false;
-        };
-        if shared.borrow().identity() != identity {
-            return false;
-        }
-        let mut state = shared.borrow_mut();
-        sync_project_assets(&mut state);
-        let Some(project) = state.project.as_mut() else {
-            log::error!("create project: no IWAD loaded");
-            return false;
-        };
-        if let Err(e) = project.materialise_at(&dir) {
-            log::error!("create project {}: {e}", dir.display());
-            return false;
-        }
-        prefs::push_recent_project(&mut state.prefs, &dir.display().to_string());
-    }
-    write_project_files(&mut shared.borrow_mut())
-}
-
-pub(crate) fn new_project(shared: &Rc<RefCell<EditorSession>>) {
-    if !confirm_discard(shared) {
-        return;
-    }
-    let identity = shared.borrow().identity();
-    let default_iwad = shared.borrow().prefs.iwad.clone();
-    let mut iwad_dialog = rfd::FileDialog::new()
-        .set_title("Choose the IWAD for the new project")
-        .add_filter("WAD", &["wad", "WAD"]);
-    if let Some(parent) = default_iwad.parent()
-        && !default_iwad.as_os_str().is_empty()
-    {
-        iwad_dialog = iwad_dialog.set_directory(parent);
-    }
-    let Some(iwad) = iwad_dialog.pick_file() else {
-        return;
-    };
-    if shared.borrow().identity() != identity {
-        return;
-    }
-    let Some(dir) = rfd::FileDialog::new()
-        .set_title("Choose a folder for the new project")
-        .pick_folder()
-    else {
-        return;
-    };
-    if shared.borrow().identity() != identity {
-        return;
-    }
-    let project = match Project::create(&dir, &iwad, &WadData::new(&iwad)) {
+pub(crate) fn new_project(session: &mut Session, map: &mut MapTab, iwad: PathBuf, dir: &Path) {
+    let project = match Project::create(dir, &iwad, &WadData::new(&iwad)) {
         Ok(project) => project,
         Err(e) => {
             log::error!("create project {}: {e}", dir.display());
             return;
         }
     };
-    shared.borrow_mut().set_iwad(iwad);
-    adopt_project(shared, project, Some(&dir.display().to_string()));
+    session.set_iwad(iwad);
+    adopt_project(session, map, project, Some(&dir.display().to_string()));
 }
 
-pub(crate) fn new_map(shared: &Rc<RefCell<EditorSession>>, name: &str) -> bool {
-    load_into(shared, EditorMap::default(), name)
+pub(crate) fn new_map(session: &mut Session, map: &mut MapTab, name: &str) {
+    load_into(session, map, EditorMap::default(), name);
 }
 
 /// Close project: reset to cold-start (no project, map, IWAD).
-pub(crate) fn close_project(shared: &Rc<RefCell<EditorSession>>) {
-    if !confirm_discard(shared) {
-        return;
-    }
-    {
-        let state = &mut *shared.borrow_mut();
-        state.project = None;
-        state.pwads.clear();
-        state.iwad = None;
-        state.invalidate_wad_caches();
-        state.map_editor = LevelEditorState::new();
-        state.reset_map();
-    }
+pub(crate) fn close_project(session: &mut Session, map: &mut MapTab) {
+    session.project = None;
+    session.pwads.clear();
+    session.iwad = None;
+    session.invalidate_wad_caches();
+    session.reset_map();
+    map.replace_editor(editor_from_prefs(&session.prefs));
 }
 
-pub(crate) fn sync_project_assets(state: &mut EditorSession) {
-    let EditorSession {
-        assets,
-        project,
-        ..
-    } = state;
-    if let (Some(assets), Some(project)) = (assets, project) {
+pub(crate) fn sync_project_assets(session: &mut Session) {
+    if let (Some(assets), Some(project)) = (&mut session.assets, &mut session.project) {
         assets.write_into(project);
     }
 }
 
 /// Write working assets and the optional map. Failed writes leave `dirty` set.
-fn write_project_files(state: &mut EditorSession) -> bool {
-    sync_project_assets(state);
-    let map_name = state.map_editor.map_name.clone();
-    let pwads = state.pwads.clone();
-    let required_wads = loaded_wad_basenames(state);
-    if let Some(map) = state.map_editor.map.as_mut() {
+fn write_project_files(session: &mut Session, editor: &mut LevelEditorState) -> bool {
+    sync_project_assets(session);
+    let map_name = editor.map_name.clone();
+    let pwads = session.pwads.clone();
+    let required_wads = loaded_wad_basenames(session);
+    if let Some(map) = editor.map.as_mut() {
         map.required_wads = required_wads;
     }
-    let Some(project) = state.project.as_mut() else {
+    let Some(project) = session.project.as_mut() else {
         return false;
     };
-    if state.map_editor.map.is_some() && !map_name.is_empty() && !project.maps.contains(&map_name) {
+    let has_map = editor.map.is_some() && !map_name.is_empty();
+    if has_map && !project.maps.contains(&map_name) {
         project.maps.push(map_name.clone());
     }
-    if state.map_editor.map.is_some() && !map_name.is_empty() {
+    if has_map {
         project.settings.last_map = Some(map_name.clone());
     }
     project.settings.pwads = pwads;
@@ -399,13 +328,9 @@ fn write_project_files(state: &mut EditorSession) -> bool {
         log::error!("save project: {e}");
         return false;
     }
-    if let Some(map) = &state.map_editor.map
+    if let Some(map) = &editor.map
         && !map_name.is_empty()
-        && let Some(path) = state
-            .project
-            .as_ref()
-            .expect("project set above")
-            .map_ron_path(&map_name)
+        && let Some(path) = project.map_ron_path(&map_name)
     {
         match save_map_ron(&path, map) {
             Ok(()) => log::info!("saved {}", path.display()),
@@ -415,8 +340,8 @@ fn write_project_files(state: &mut EditorSession) -> bool {
             }
         }
     }
-    state.map_editor.dirty = false;
-    state.assets_dirty = false;
+    editor.undo.mark_saved(editor.map.as_ref());
+    session.assets_dirty = false;
     true
 }
 
@@ -426,58 +351,58 @@ pub(crate) fn path_basename(p: &Path) -> Option<String> {
 }
 
 /// IWAD basename + PWAD basenames in load order; stored as `required_wads` on save.
-fn loaded_wad_basenames(state: &EditorSession) -> Vec<String> {
-    state
+fn loaded_wad_basenames(session: &Session) -> Vec<String> {
+    session
         .iwad
         .as_deref()
         .and_then(path_basename)
         .into_iter()
-        .chain(state.pwads.iter().filter_map(|p| path_basename(p)))
+        .chain(session.pwads.iter().filter_map(|p| path_basename(p)))
         .collect()
 }
 
-pub(crate) fn save_prefs_now(state: &mut EditorSession) {
-    state.prefs.grid = state.map_editor.grid;
-    state.prefs.snap = state.map_editor.snap;
-    state.prefs.snap_to_vertex = state.map_editor.snap_to_vertex;
-    state.prefs.snap_to_line = state.map_editor.snap_to_line;
-    state.prefs.angle_snap = state.map_editor.angle_snap;
-    if let Some(iwad) = &state.iwad {
-        state.prefs.iwad = iwad.clone();
+pub(crate) fn save_prefs_now(session: &mut Session, editor: &LevelEditorState) {
+    session.prefs.grid = editor.grid;
+    session.prefs.snap = editor.snap;
+    session.prefs.snap_to_vertex = editor.snap_to_vertex;
+    session.prefs.snap_to_line = editor.snap_to_line;
+    session.prefs.angle_snap = editor.angle_snap;
+    if let Some(iwad) = &session.iwad {
+        session.prefs.iwad = iwad.clone();
     }
-    if let Err(e) = prefs::save_prefs(&state.prefs) {
-        log::warn!("saving prefs: {e}");
-    }
+    session.save_prefs();
 }
 
 #[cfg(test)]
 mod tests {
+    use std::env;
+    use std::fs;
+    use std::process;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use editor_core::{AnimDef, ImportedPatch, Name8};
 
     use super::*;
-    use crate::{app::preferences::EditorPreferences, assets::encode_patch};
+    use crate::assets::encode_patch;
 
     #[test]
     fn save_assets_without_open_map_round_trips_working_edits() {
         let iwad = test_utils::doom1_wad_path();
-        let dir = std::env::temp_dir().join(format!(
+        let dir = env::temp_dir().join(format!(
             "room4doom-editor-asset-save-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
                 .expect("system time")
                 .as_nanos()
         ));
-        let mut state = EditorSession::new(
-            LevelEditorState::new(),
-            Some(iwad.clone()),
-            EditorPreferences::default(),
-        );
-        assert!(state.ensure_assets());
-        let mut project = Project::draft(&iwad, state.wad_data.as_ref().unwrap());
+        let mut session = Session::new(Some(iwad.clone()), EditorPreferences::default());
+        let mut editor = LevelEditorState::new();
+        assert!(session.ensure_assets());
+        let mut project = Project::draft(&iwad, session.wad_data.as_ref().unwrap());
         project.dir = Some(dir.clone());
-        state.project = Some(project);
-        let assets = state.assets.as_mut().unwrap();
+        session.project = Some(project);
+        let assets = session.assets.as_mut().unwrap();
         let texture = assets.textures()[0].name;
         assets.texture_mut(0).unwrap().width = 73;
         let animation = AnimDef {
@@ -497,9 +422,11 @@ mod tests {
                 lump: patch_lump.clone(),
             })
             .unwrap();
-        let shared = Rc::new(RefCell::new(state));
 
-        assert!(save_project(&shared));
+        assert!(matches!(
+            save_project(&mut session, &mut editor),
+            Save::Saved
+        ));
         let saved = Project::load(&dir).unwrap();
         assert!(saved.maps.is_empty());
         let saved_texture = saved
@@ -519,6 +446,6 @@ mod tests {
                 .lump,
             patch_lump
         );
-        std::fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

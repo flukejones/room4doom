@@ -1,6 +1,4 @@
-//! GPU canvas rendering: [`frame`] builds geometry, [`atlas`] packs textures, [`wgpu`] owns
-//! pipelines and [`sync`] reconciles editing state. Native view publication and animation
-//! scheduling live with the map tab.
+//! GPU map canvas: [`sync`] reconciles editing state into the paged [`scene`]; [`pipeline`] uploads and draws it.
 
 pub mod atlas;
 pub(crate) mod cache;
@@ -9,14 +7,15 @@ pub mod editor_camera;
 pub mod frame;
 pub mod frame3d;
 pub mod input;
-#[cfg(target_os = "macos")]
-mod native_surface;
+pub(crate) mod paged;
+pub(crate) mod pipeline;
+pub(crate) mod scene;
+pub(crate) mod spans;
 pub mod sprites;
 pub mod style;
 pub(crate) mod sync;
 pub mod triangulate;
 pub mod view;
-pub mod wgpu;
 
 pub(crate) use sync::export_camera;
 

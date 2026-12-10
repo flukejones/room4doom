@@ -1,451 +1,495 @@
-//! Selection inspector presentation and typed editing operations. Invalid fields retain existing values.
+//! Inspector values derived from the selection, and the edits committed drafts make. Invalid text keeps the existing value.
+
+use editor_core::{LineDef, LineFlags, LineKey, Name8, Sector, SideDef, Thing, ThingFlags};
 
 use super::{
-    draw::{self, name_or, parse_or},
-    line::LineInspectorData,
-    thing::ThingInspectorData,
+    DRAW_FIELDS, DrawField, FieldKey, Owner, SECTOR_FIELDS, SIDE_PARTS, SectorField, SideField,
 };
-use crate::app::session::{Damage, EditorSession};
-use crate::boundary::Tool;
-use crate::components::types::{LineFlags, LineSide, LineTouched, ThingOptions, ThingTouched};
-use crate::level_editor::{ThingTemplate, default_sector};
-use crate::tabs::map_editor::presentation::{MapPresentation, SyncKey};
-use editor_core::{
-    ArenaKey as _, LineDef, LineFlags as LineBits, Name8, Sector, SectorKey, SideDef, SpecialDef,
-    Thing, ThingFlags as ThingBits,
-};
+use crate::boundary::{FlatSlot, TexSlot, Tool};
+use crate::dialogs::DialogRequest;
+use crate::dialogs::asset_picker::actions::TexBrowseTarget;
+use crate::level_editor::state::Damage;
+use crate::level_editor::{DrawBrush, LevelEditorState, ThingTemplate, default_sector};
+use crate::tabs::map_editor::MapTab;
 
-/// Touched line-panel fields; `apply_to` overrides only touched fields.
+/// Side texture and offset overrides; `None` keeps the side's value.
+#[derive(Clone, Copy, Default)]
+struct SideEdit {
+    top: Option<Name8>,
+    middle: Option<Name8>,
+    bottom: Option<Name8>,
+    x: Option<i32>,
+    y: Option<i32>,
+}
+
+/// Line overrides; only touched flag bits and fields change.
+#[derive(Default)]
 struct LineEdit {
-    flag_set: LineBits, // bits touched
-    flag_on: LineBits,  // of those, bits turned on
+    flag_set: LineFlags,
+    flag_on: LineFlags,
     special: Option<i32>,
     tag: Option<i32>,
-    front_top: Option<Name8>,
-    front_mid: Option<Name8>,
-    front_bottom: Option<Name8>,
-    front_xoff: Option<i32>,
-    front_yoff: Option<i32>,
-    back_top: Option<Name8>,
-    back_mid: Option<Name8>,
-    back_bottom: Option<Name8>,
-    back_xoff: Option<i32>,
-    back_yoff: Option<i32>,
+    front: SideEdit,
+    back: SideEdit,
+}
+
+/// Thing overrides; only touched option bits and fields change.
+#[derive(Default)]
+struct ThingEdit {
+    kind: Option<i32>,
+    angle: Option<i32>,
+    opt_set: ThingFlags,
+    opt_on: ThingFlags,
+}
+
+fn number(text: &str) -> Option<i32> {
+    text.trim().parse().ok()
+}
+
+/// A typed texture name; an invalid one clears the slot.
+fn texture(text: &str) -> Name8 {
+    Name8::from_dwd_field(text.trim()).unwrap_or(Name8::EMPTY)
+}
+
+fn parse_or(text: &str, fallback: i32) -> i32 {
+    number(text).unwrap_or(fallback)
+}
+
+fn name_or(text: &str, fallback: Name8) -> Name8 {
+    Name8::from_dwd_field(text.trim()).unwrap_or(fallback)
+}
+
+impl SideEdit {
+    fn set(&mut self, part: SideField, text: &str) {
+        match part {
+            SideField::Top => self.top = Some(texture(text)),
+            SideField::Middle => self.middle = Some(texture(text)),
+            SideField::Bottom => self.bottom = Some(texture(text)),
+            SideField::X => self.x = number(text),
+            SideField::Y => self.y = number(text),
+        }
+    }
+
+    fn apply_to(&self, old: &SideDef) -> SideDef {
+        SideDef {
+            x_offset: self.x.unwrap_or(old.x_offset),
+            y_offset: self.y.unwrap_or(old.y_offset),
+            top_tex: self.top.unwrap_or(old.top_tex),
+            bottom_tex: self.bottom.unwrap_or(old.bottom_tex),
+            middle_tex: self.middle.unwrap_or(old.middle_tex),
+            sector: old.sector,
+        }
+    }
 }
 
 impl LineEdit {
-    fn read(ctl: &LineInspectorData) -> Self {
-        let f = &ctl.flags;
-        let t = &ctl.touched;
-        let front = &ctl.front;
-        let back = &ctl.back;
-        let mut flag_set = LineBits::empty();
-        let mut flag_on = LineBits::empty();
-        for (touched, on, bit) in [
-            (t.blocks, f.blocks, LineBits::BLOCKING),
-            (t.block_monsters, f.block_monsters, LineBits::BLOCK_MONSTERS),
-            (t.two_sided, f.two_sided, LineBits::TWO_SIDED),
-            (t.upper_unpeg, f.upper_unpeg, LineBits::UNPEG_TOP),
-            (t.lower_unpeg, f.lower_unpeg, LineBits::UNPEG_BOTTOM),
-            (t.secret, f.secret, LineBits::SECRET),
-            (t.block_sound, f.block_sound, LineBits::BLOCK_SOUND),
-            (t.hidden, f.hidden, LineBits::UNMAPPED),
-        ] {
-            if touched {
-                flag_set.insert(bit);
-                if on {
-                    flag_on.insert(bit);
-                }
-            }
-        }
-        let name =
-            |on: bool, s: &str| on.then(|| Name8::from_dwd_field(s.trim()).unwrap_or(Name8::EMPTY));
-        let num = |on: bool, s: &str| on.then(|| s.trim().parse().ok()).flatten();
-        Self {
-            flag_set,
-            flag_on,
-            special: num(t.special, &ctl.special),
-            tag: num(t.tag, &ctl.tag),
-            front_top: name(t.front_top, &front.top),
-            front_mid: name(t.front_mid, &front.mid),
-            front_bottom: name(t.front_bottom, &front.bottom),
-            front_xoff: num(t.front_xoff, &front.xoff),
-            front_yoff: num(t.front_yoff, &front.yoff),
-            back_top: name(t.back_top, &back.top),
-            back_mid: name(t.back_mid, &back.mid),
-            back_bottom: name(t.back_bottom, &back.bottom),
-            back_xoff: num(t.back_xoff, &back.xoff),
-            back_yoff: num(t.back_yoff, &back.yoff),
+    fn set(&mut self, key: FieldKey, text: &str) {
+        match key {
+            FieldKey::LineSpecial => self.special = number(text),
+            FieldKey::LineTag => self.tag = number(text),
+            FieldKey::Side {
+                back: false,
+                part,
+            } => self.front.set(part, text),
+            FieldKey::Side {
+                back: true,
+                part,
+            } => self.back.set(part, text),
+            FieldKey::Sector(_) | FieldKey::ThingAngle | FieldKey::Draw(_) => {}
         }
     }
 
     fn apply_to(&self, old: &LineDef) -> LineDef {
         // bitflags `!` masks to known flags; raw masks preserve pass-through bits.
-        let flags = LineBits::from_bits_retain(
+        let flags = LineFlags::from_bits_retain(
             (old.flags.bits() & !self.flag_set.bits()) | self.flag_on.bits(),
         );
-        let front = SideDef {
-            x_offset: self.front_xoff.unwrap_or(old.front.x_offset),
-            y_offset: self.front_yoff.unwrap_or(old.front.y_offset),
-            top_tex: self.front_top.unwrap_or(old.front.top_tex),
-            bottom_tex: self.front_bottom.unwrap_or(old.front.bottom_tex),
-            middle_tex: self.front_mid.unwrap_or(old.front.middle_tex),
-            sector: old.front.sector,
-        };
-        let back = old.back.map(|b| SideDef {
-            x_offset: self.back_xoff.unwrap_or(b.x_offset),
-            y_offset: self.back_yoff.unwrap_or(b.y_offset),
-            top_tex: self.back_top.unwrap_or(b.top_tex),
-            bottom_tex: self.back_bottom.unwrap_or(b.bottom_tex),
-            middle_tex: self.back_mid.unwrap_or(b.middle_tex),
-            sector: b.sector,
-        });
         LineDef {
             v1: old.v1,
             v2: old.v2,
             flags,
             special: self.special.unwrap_or(old.special),
             tag: self.tag.unwrap_or(old.tag),
-            front,
-            back,
+            front: self.front.apply_to(&old.front),
+            back: old.back.map(|back| self.back.apply_to(&back)),
         }
     }
 }
 
-/// Touched thing-panel fields; `apply_to` overrides only touched fields.
-struct ThingEdit {
-    kind: Option<i32>,
-    angle: Option<i32>,
-    opt_set: ThingBits,
-    opt_on: ThingBits,
-}
-
 impl ThingEdit {
-    fn read(ctl: &ThingInspectorData) -> Self {
-        let t = &ctl.touched;
-        let o = &ctl.options;
-        let kind = t.r#type.then_some(ctl.kind).flatten();
-        let mut opt_set = ThingBits::empty();
-        let mut opt_on = ThingBits::empty();
-        for (touched, on, bit) in [
-            (t.easy, o.easy, ThingBits::EASY),
-            (t.normal, o.normal, ThingBits::NORMAL),
-            (t.hard, o.hard, ThingBits::HARD),
-            (t.ambush, o.ambush, ThingBits::AMBUSH),
-            (t.multi, o.multi, ThingBits::MULTIPLAYER),
-        ] {
-            if touched {
-                opt_set.insert(bit);
-                if on {
-                    opt_on.insert(bit);
-                }
-            }
-        }
-        Self {
-            kind,
-            angle: t.angle.then(|| ctl.angle.trim().parse().ok()).flatten(),
-            opt_set,
-            opt_on,
-        }
+    fn options(&self, old: ThingFlags) -> ThingFlags {
+        // Raw-bit mask preserves pass-through bits.
+        ThingFlags::from_bits_retain((old.bits() & !self.opt_set.bits()) | self.opt_on.bits())
     }
 
     fn apply_to(&self, old: &Thing) -> Thing {
         Thing {
-            x: old.x,
-            y: old.y,
-            z: old.z,
             angle: self.angle.unwrap_or(old.angle),
             kind: self.kind.unwrap_or(old.kind),
-            // Raw-bit mask preserves pass-through bits.
-            options: ThingBits::from_bits_retain(
-                (old.options.bits() & !self.opt_set.bits()) | self.opt_on.bits(),
-            ),
+            options: self.options(old.options),
+            ..*old
         }
     }
-}
 
-/// Rebuild typed presets from the open project's definitions.
-pub(crate) fn set_special_models(ui: &mut MapPresentation, state: &mut EditorSession) {
-    ui.panels_key = None;
-    if let Some(project) = &state.project {
-        let choices = |specials: &[SpecialDef]| {
-            specials
-                .iter()
-                .map(|special| {
-                    (
-                        special.value,
-                        format!("{} {}", special.value, special.desc).into(),
-                    )
-                })
-                .collect()
-        };
-        ui.line.specials = choices(&project.line_specials);
-        ui.sector.specials = choices(&project.sector_specials);
-    } else {
-        ui.line.specials = Default::default();
-        ui.sector.specials = Default::default();
+    fn apply_template(&self, template: &mut ThingTemplate) {
+        template.angle = self.angle.unwrap_or(template.angle);
+        template.kind = self.kind.unwrap_or(template.kind);
+        template.options = self.options(template.options);
     }
-    ui.thing.types = state
-        .thing_types()
-        .into_iter()
-        .map(|thing| (thing.kind, thing.name.into()))
-        .collect();
 }
 
-/// Common value of `field` across `items`, or `None` when they differ or empty.
-fn fold_common<T: Copy + PartialEq, I>(items: &[I], field: impl Fn(&I) -> T) -> Option<T> {
+/// Common value of `field` across `items`, or `None` when they differ or are empty.
+pub(super) fn fold_common<T: Copy + PartialEq, I>(
+    items: &[I],
+    field: impl Fn(&I) -> T,
+) -> Option<T> {
     let first = field(items.first()?);
     items.iter().all(|i| field(i) == first).then_some(first)
 }
 
-pub(crate) fn sync(ui: &mut MapPresentation, state: &mut EditorSession) {
-    {
-        let state = &mut *state;
-        let key: SyncKey = (
-            state.map_editor.selection.revision(),
-            state.map_editor.current_sector,
-            state.map_editor.tool,
-            state.map_editor.thing_template,
-        );
-        // Geometry edits clear `panels_key` to force re-sync.
-        if ui.panels_key == Some(key) {
-            return;
-        }
-        ui.panels_key = Some(key);
-        ui.panels_epoch = ui.panels_epoch.wrapping_add(1);
-    }
-    let state = &*state;
-    let app = &state.map_editor;
-    let map = app.map.as_ref();
-
-    let lines: Vec<LineDef> = map
-        .map(|m| {
-            app.selected_lines()
-                .into_iter()
-                .filter_map(|k| m.lines.get(k).copied())
-                .collect()
-        })
-        .unwrap_or_default();
-    if lines.is_empty() {
-        ui.line.active = false;
-    } else {
-        sync_lines(ui, &lines);
-    }
-
-    let things: Vec<Thing> = map
-        .map(|m| {
-            app.selected_things()
-                .into_iter()
-                .filter_map(|k| m.things.get(k).copied())
-                .collect()
-        })
-        .unwrap_or_default();
-    if !things.is_empty() {
-        sync_things(ui, &things);
-    } else if app.tool == Tool::Thing {
-        sync_thing_template(ui, app.thing_template);
-    } else {
-        ui.thing.active = false;
-    }
-
-    let sector = app
-        .current_sector
-        .and_then(|k| Some((k, *map?.sectors.get(k)?)));
-    match sector {
-        Some((key, sector)) => sync_sector(ui, key, sector),
-        None => ui.sector.active = false,
-    }
-
-    draw::sync(ui, state);
-}
-
-/// Shared flag bit across lines; mixed → false.
-fn common_flag(lines: &[LineDef], bit: LineBits) -> bool {
+/// Shared flag bit across lines; mixed reads as off.
+pub(super) fn common_flag(lines: &[LineDef], bit: LineFlags) -> bool {
     fold_common(lines, |l| l.flags.contains(bit)).unwrap_or(false)
 }
 
-/// Number as text, or blank when `None` (mixed selection).
+/// Number as text, or blank for a mixed selection.
 fn opt_num(v: Option<i32>) -> String {
-    v.map_or_else(String::new, |v| format!("{v}"))
+    v.map_or_else(String::new, |v| v.to_string())
 }
 
-/// Shared texture as text, or blank for a mixed selection.
+/// Texture as text, or blank for a mixed selection.
 fn opt_name(name: Option<Name8>) -> String {
     name.map(|name| name.to_dwd_field().to_owned())
         .unwrap_or_default()
 }
 
-/// Push selected linedef(s) into the panel; shared values shown, differing shown blank.
-fn sync_lines(ui: &mut MapPresentation, lines: &[LineDef]) {
-    let ctl = &mut ui.line;
-    ctl.active = true;
-    ctl.line_index = if lines.len() == 1 { 0 } else { -1 };
-    ctl.flags = LineFlags {
-        blocks: common_flag(lines, LineBits::BLOCKING),
-        block_monsters: common_flag(lines, LineBits::BLOCK_MONSTERS),
-        two_sided: common_flag(lines, LineBits::TWO_SIDED),
-        upper_unpeg: common_flag(lines, LineBits::UNPEG_TOP),
-        lower_unpeg: common_flag(lines, LineBits::UNPEG_BOTTOM),
-        secret: common_flag(lines, LineBits::SECRET),
-        block_sound: common_flag(lines, LineBits::BLOCK_SOUND),
-        hidden: common_flag(lines, LineBits::UNMAPPED),
-    };
-    let special = fold_common(lines, |l| l.special);
-    ctl.special = opt_num(special);
-    ctl.tag = opt_num(fold_common(lines, |l| l.tag));
-    ctl.front = LineSide {
-        top: opt_name(fold_common(lines, |l| l.front.top_tex)),
-        mid: opt_name(fold_common(lines, |l| l.front.middle_tex)),
-        bottom: opt_name(fold_common(lines, |l| l.front.bottom_tex)),
-        xoff: opt_num(fold_common(lines, |l| l.front.x_offset)),
-        yoff: opt_num(fold_common(lines, |l| l.front.y_offset)),
-    };
-    ctl.has_back = lines.iter().any(|l| l.back.is_some());
-    ctl.back = LineSide {
-        top: opt_name(fold_common(lines, |l| l.back.map(|b| b.top_tex)).flatten()),
-        mid: opt_name(fold_common(lines, |l| l.back.map(|b| b.middle_tex)).flatten()),
-        bottom: opt_name(fold_common(lines, |l| l.back.map(|b| b.bottom_tex)).flatten()),
-        xoff: opt_num(fold_common(lines, |l| l.back.map(|b| b.x_offset)).flatten()),
-        yoff: opt_num(fold_common(lines, |l| l.back.map(|b| b.y_offset)).flatten()),
-    };
-    clear_line_touched(ctl);
+pub(super) fn line_keys(editor: &LevelEditorState) -> Vec<LineKey> {
+    let mut keys = editor.selected_lines();
+    keys.sort_unstable();
+    keys
 }
 
-fn clear_line_touched(ctl: &mut LineInspectorData) {
-    ctl.touched = LineTouched::default();
+/// The selected lines that still exist, with their owner.
+pub(super) fn lines(editor: &LevelEditorState) -> Option<(Owner, Vec<LineDef>)> {
+    let map = editor.map.as_ref()?;
+    let keys = line_keys(editor);
+    let lines: Vec<LineDef> = keys
+        .iter()
+        .filter_map(|key| map.lines.get(*key).copied())
+        .collect();
+    (!lines.is_empty()).then_some((Owner::Lines(keys), lines))
 }
 
-fn clear_thing_touched(ctl: &mut ThingInspectorData) {
-    ctl.touched = ThingTouched::default();
+/// The selected things, or the placement template while the THING tool has nothing selected.
+pub(super) fn things(editor: &LevelEditorState) -> Option<(Owner, Vec<Thing>)> {
+    let map = editor.map.as_ref()?;
+    let mut keys = editor.selected_things();
+    keys.sort_unstable();
+    let things: Vec<Thing> = keys
+        .iter()
+        .filter_map(|key| map.things.get(*key).copied())
+        .collect();
+    if !things.is_empty() {
+        return Some((Owner::Things(keys), things));
+    }
+    (editor.tool == Tool::Thing).then_some((Owner::Template, Vec::new()))
 }
 
-/// Push selected thing(s) into the panel; shared fields shown, differing shown blank.
-fn sync_things(ui: &mut MapPresentation, things: &[Thing]) {
-    let ctl = &mut ui.thing;
-    ctl.active = true;
-    let kind = fold_common(things, |t| t.kind);
-    ctl.kind = kind;
-    ctl.angle = opt_num(fold_common(things, |t| t.angle));
-    let common_opt =
-        |bit: ThingBits| fold_common(things, |t| t.options.contains(bit)).unwrap_or(false);
-    ctl.options = ThingOptions {
-        easy: common_opt(ThingBits::EASY),
-        normal: common_opt(ThingBits::NORMAL),
-        hard: common_opt(ThingBits::HARD),
-        ambush: common_opt(ThingBits::AMBUSH),
-        multi: common_opt(ThingBits::MULTIPLAYER),
-    };
-    clear_thing_touched(ctl);
+pub(super) fn sector(editor: &LevelEditorState) -> Option<(Owner, Sector)> {
+    let key = editor.current_sector?;
+    let sector = *editor.map.as_ref()?.sectors.get(key)?;
+    Some((Owner::Sector(key), sector))
 }
 
-/// Push the placement template (THING tool, no selection).
-fn sync_thing_template(ui: &mut MapPresentation, template: ThingTemplate) {
-    let ctl = &mut ui.thing;
-    ctl.active = true;
-    ctl.kind = Some(template.kind);
-    ctl.angle = format!("{}", template.angle);
-    ctl.options = ThingOptions {
-        easy: template.options.contains(ThingBits::EASY),
-        normal: template.options.contains(ThingBits::NORMAL),
-        hard: template.options.contains(ThingBits::HARD),
-        ambush: template.options.contains(ThingBits::AMBUSH),
-        multi: template.options.contains(ThingBits::MULTIPLAYER),
-    };
-    clear_thing_touched(ctl);
-}
-
-fn sync_sector(ui: &mut MapPresentation, key: SectorKey, sector: Sector) {
-    let ctl = &mut ui.sector;
-    ctl.active = true;
-    ctl.sector_index = key.slot() as i32;
-    ctl.floor_h = format!("{}", sector.floor_height);
-    ctl.ceil_h = format!("{}", sector.ceil_height);
-    ctl.light = format!("{}", sector.light_level);
-    ctl.special = format!("{}", sector.special);
-    ctl.tag = format!("{}", sector.tag);
-    ctl.floor_flat = sector.floor_flat.to_dwd_field().to_owned();
-    ctl.ceil_flat = sector.ceil_flat.to_dwd_field().to_owned();
-}
-
-/// Read panel fields into a `Sector`, falling back to `fallback` per field.
-pub fn sector_from_panel(ui: &MapPresentation, fallback: Sector) -> Sector {
-    let ctl = &ui.sector;
-    Sector {
-        floor_height: parse_or(&ctl.floor_h, fallback.floor_height),
-        floor_flat: name_or(&ctl.floor_flat, fallback.floor_flat),
-        ceil_height: parse_or(&ctl.ceil_h, fallback.ceil_height),
-        ceil_flat: name_or(&ctl.ceil_flat, fallback.ceil_flat),
-        light_level: parse_or(&ctl.light, fallback.light_level),
-        special: parse_or(&ctl.special, fallback.special),
-        tag: parse_or(&ctl.tag, fallback.tag),
+pub(crate) fn owner(editor: &LevelEditorState, key: FieldKey) -> Option<Owner> {
+    match key {
+        FieldKey::LineSpecial
+        | FieldKey::LineTag
+        | FieldKey::Side {
+            ..
+        } => lines(editor).map(|(owner, _)| owner),
+        FieldKey::Sector(_) => sector(editor).map(|(owner, _)| owner),
+        FieldKey::ThingAngle => things(editor).map(|(owner, _)| owner),
+        FieldKey::Draw(_) => Some(Owner::Brush),
     }
 }
 
-pub(crate) fn line_apply(ui: &MapPresentation, state: &mut EditorSession) -> Damage {
-    let edit = LineEdit::read(&ui.line);
-    let indices = state.map_editor.selected_lines();
-    if indices.is_empty() {
-        return Damage::None;
+fn side_text(lines: &[LineDef], back: bool, part: SideField) -> String {
+    let side = |line: &LineDef| if back { line.back } else { Some(line.front) };
+    let name = |pick: fn(&SideDef) -> Name8| {
+        opt_name(fold_common(lines, |line| side(line).map(|s| pick(&s))).flatten())
+    };
+    let offset = |pick: fn(&SideDef) -> i32| {
+        opt_num(fold_common(lines, |line| side(line).map(|s| pick(&s))).flatten())
+    };
+    match part {
+        SideField::Top => name(|s| s.top_tex),
+        SideField::Middle => name(|s| s.middle_tex),
+        SideField::Bottom => name(|s| s.bottom_tex),
+        SideField::X => offset(|s| s.x_offset),
+        SideField::Y => offset(|s| s.y_offset),
     }
-    state
-        .map_editor
-        .apply_lines(&indices, |old| edit.apply_to(old))
 }
 
-pub(crate) fn line_flip(state: &mut EditorSession) -> Damage {
-    let indices = state.map_editor.selected_lines();
-    if indices.is_empty() {
-        return Damage::None;
+fn sector_text(sector: &Sector, field: SectorField) -> String {
+    match field {
+        SectorField::Floor => sector.floor_height.to_string(),
+        SectorField::Ceiling => sector.ceil_height.to_string(),
+        SectorField::Light => sector.light_level.to_string(),
+        SectorField::Special => sector.special.to_string(),
+        SectorField::Tag => sector.tag.to_string(),
+        SectorField::FloorFlat => sector.floor_flat.to_dwd_field().to_owned(),
+        SectorField::CeilingFlat => sector.ceil_flat.to_dwd_field().to_owned(),
     }
-    state.map_editor.flip_selected_lines(&indices)
 }
 
-pub(crate) fn thing_apply(ui: &MapPresentation, state: &mut EditorSession) -> Damage {
-    let edit = ThingEdit::read(&ui.thing);
-    let indices = state.map_editor.selected_things();
-    if indices.is_empty() {
-        // THING tool + no selection → edit the placement template.
-        let template = &mut state.map_editor.thing_template;
-        if let Some(a) = edit.angle {
-            template.angle = a;
+fn draw_text(brush: &DrawBrush, field: DrawField) -> String {
+    match field {
+        DrawField::Floor => brush.floor_h.to_string(),
+        DrawField::Ceiling => brush.ceil_h.to_string(),
+        DrawField::FloorFlat => brush.floor_flat.to_dwd_field().to_owned(),
+        DrawField::CeilingFlat => brush.ceil_flat.to_dwd_field().to_owned(),
+        DrawField::Wall => brush.wall_tex.to_dwd_field().to_owned(),
+    }
+}
+
+/// Every field the inspectors show, grouped by owner, with the document's value as text.
+pub(crate) fn fields(editor: &LevelEditorState) -> Vec<(Owner, Vec<(FieldKey, String)>)> {
+    let mut fields = Vec::with_capacity(4);
+    if let Some((owner, lines)) = lines(editor) {
+        let mut texts = vec![
+            (
+                FieldKey::LineSpecial,
+                opt_num(fold_common(&lines, |l| l.special)),
+            ),
+            (FieldKey::LineTag, opt_num(fold_common(&lines, |l| l.tag))),
+        ];
+        for back in [false, true] {
+            texts.extend(SIDE_PARTS.map(|part| {
+                let key = FieldKey::Side {
+                    back,
+                    part,
+                };
+                (key, side_text(&lines, back, part))
+            }));
         }
-        if let Some(k) = edit.kind {
-            template.kind = k;
-        }
-        template.options = ThingBits::from_bits_retain(
-            (template.options.bits() & !edit.opt_set.bits()) | edit.opt_on.bits(),
-        );
-        Damage::None
-    } else {
-        state
-            .map_editor
-            .apply_things(&indices, |old| edit.apply_to(old))
+        fields.push((owner, texts));
+    }
+    if let Some((owner, things)) = things(editor) {
+        let angle = match owner {
+            Owner::Template => editor.thing_template.angle.to_string(),
+            _ => opt_num(fold_common(&things, |t| t.angle)),
+        };
+        fields.push((owner, vec![(FieldKey::ThingAngle, angle)]));
+    }
+    if let Some((owner, sector)) = sector(editor) {
+        let texts =
+            SECTOR_FIELDS.map(|field| (FieldKey::Sector(field), sector_text(&sector, field)));
+        fields.push((owner, Vec::from(texts)));
+    }
+    if matches!(editor.tool, Tool::Draw(_)) {
+        let texts =
+            DRAW_FIELDS.map(|field| (FieldKey::Draw(field), draw_text(&editor.draw_brush, field)));
+        fields.push((Owner::Brush, Vec::from(texts)));
+    }
+    fields
+}
+
+fn sector_with(sector: Sector, field: SectorField, text: &str) -> Sector {
+    match field {
+        SectorField::Floor => Sector {
+            floor_height: parse_or(text, sector.floor_height),
+            ..sector
+        },
+        SectorField::Ceiling => Sector {
+            ceil_height: parse_or(text, sector.ceil_height),
+            ..sector
+        },
+        SectorField::Light => Sector {
+            light_level: parse_or(text, sector.light_level),
+            ..sector
+        },
+        SectorField::Special => Sector {
+            special: parse_or(text, sector.special),
+            ..sector
+        },
+        SectorField::Tag => Sector {
+            tag: parse_or(text, sector.tag),
+            ..sector
+        },
+        SectorField::FloorFlat => Sector {
+            floor_flat: name_or(text, sector.floor_flat),
+            ..sector
+        },
+        SectorField::CeilingFlat => Sector {
+            ceil_flat: name_or(text, sector.ceil_flat),
+            ..sector
+        },
     }
 }
 
-pub(crate) fn sector_apply(ui: &MapPresentation, state: &mut EditorSession) -> Damage {
-    let Some(index) = state.map_editor.current_sector else {
-        return Damage::None;
-    };
-    let Some(old) = state
-        .map_editor
-        .map
-        .as_ref()
-        .and_then(|m| m.sectors.get(index))
-        .copied()
-    else {
-        return Damage::None;
-    };
-    let new = sector_from_panel(ui, old);
-    state.map_editor.apply_sector(index, new)
+fn brush_with(brush: DrawBrush, field: DrawField, text: &str) -> DrawBrush {
+    match field {
+        DrawField::Floor => DrawBrush {
+            floor_h: parse_or(text, brush.floor_h),
+            ..brush
+        },
+        DrawField::Ceiling => DrawBrush {
+            ceil_h: parse_or(text, brush.ceil_h),
+            ..brush
+        },
+        DrawField::FloorFlat => DrawBrush {
+            floor_flat: name_or(text, brush.floor_flat),
+            ..brush
+        },
+        DrawField::CeilingFlat => DrawBrush {
+            ceil_flat: name_or(text, brush.ceil_flat),
+            ..brush
+        },
+        DrawField::Wall => DrawBrush {
+            wall_tex: name_or(text, brush.wall_tex),
+            ..brush
+        },
+    }
 }
 
-pub(crate) fn sector_new_sector(ui: &mut MapPresentation, state: &mut EditorSession) {
+fn apply_things(tab: &mut MapTab, edit: &ThingEdit) -> Damage {
+    let mut keys = tab.editor.selected_things();
+    if keys.is_empty() {
+        edit.apply_template(&mut tab.editor.thing_template);
+        return Damage::None;
+    }
+    keys.sort_unstable();
+    tab.editor.apply_things(&keys, |old| edit.apply_to(old))
+}
+
+/// Apply the current owners' changed drafts; each section is one undoable edit.
+pub(crate) fn commit(tab: &mut MapTab) -> Damage {
+    let mut damage = Damage::None;
+    if let Some((owner, _)) = lines(&tab.editor) {
+        let changed = tab.drafts.take_changed(&owner);
+        if !changed.is_empty() {
+            let mut edit = LineEdit::default();
+            for (key, text) in &changed {
+                edit.set(*key, text);
+            }
+            let keys = line_keys(&tab.editor);
+            damage = damage.combine(tab.editor.apply_lines(&keys, |old| edit.apply_to(old)));
+        }
+    }
+    if let Some((owner, _)) = things(&tab.editor) {
+        let changed = tab.drafts.take_changed(&owner);
+        if let Some((_, text)) = changed.iter().find(|(key, _)| *key == FieldKey::ThingAngle) {
+            let edit = ThingEdit {
+                angle: number(text),
+                ..ThingEdit::default()
+            };
+            damage = damage.combine(apply_things(tab, &edit));
+        }
+    }
+    if let Some(key) = tab.editor.current_sector
+        && let Some((owner, old)) = sector(&tab.editor)
     {
-        let state = &mut *state;
-        let base = default_sector();
-        let new = sector_from_panel(ui, base);
-        state.map_editor.new_sector(new);
+        let mut new = old;
+        for (field, text) in tab.drafts.take_changed(&owner) {
+            if let FieldKey::Sector(field) = field {
+                new = sector_with(new, field, &text);
+            }
+        }
+        if new != old {
+            damage = damage.combine(tab.editor.apply_sector(key, new));
+        }
     }
-    sync(ui, state);
+    for (key, text) in tab.drafts.take_changed(&Owner::Brush) {
+        if let FieldKey::Draw(field) = key {
+            tab.editor.draw_brush = brush_with(tab.editor.draw_brush, field, &text);
+        }
+    }
+    damage
+}
+
+/// Create a sector from the sector panel's text, discarding those drafts.
+pub(super) fn new_sector(tab: &mut MapTab) -> Damage {
+    let Some((owner, _)) = sector(&tab.editor) else {
+        return Damage::None;
+    };
+    let mut new = default_sector();
+    for (key, text) in tab.drafts.discard(&owner) {
+        if let FieldKey::Sector(field) = key {
+            new = sector_with(new, field, &text);
+        }
+    }
+    match tab.editor.new_sector(new) {
+        Some(_) => Damage::Edited,
+        None => Damage::None,
+    }
+}
+
+pub(super) fn line_flag(tab: &mut MapTab, bit: LineFlags, on: bool) -> Damage {
+    let edit = LineEdit {
+        flag_set: bit,
+        flag_on: if on { bit } else { LineFlags::empty() },
+        ..LineEdit::default()
+    };
+    let keys = line_keys(&tab.editor);
+    tab.editor.apply_lines(&keys, |old| edit.apply_to(old))
+}
+
+pub(super) fn thing_type(tab: &mut MapTab, kind: i32) -> Damage {
+    let edit = ThingEdit {
+        kind: Some(kind),
+        ..ThingEdit::default()
+    };
+    apply_things(tab, &edit)
+}
+
+pub(super) fn thing_option(tab: &mut MapTab, bit: ThingFlags, on: bool) -> Damage {
+    let edit = ThingEdit {
+        opt_set: bit,
+        opt_on: if on { bit } else { ThingFlags::empty() },
+        ..ThingEdit::default()
+    };
+    apply_things(tab, &edit)
+}
+
+pub(crate) fn side_key(slot: TexSlot) -> FieldKey {
+    let (back, part) = match slot {
+        TexSlot::FrontTop => (false, SideField::Top),
+        TexSlot::FrontMid => (false, SideField::Middle),
+        TexSlot::FrontBottom => (false, SideField::Bottom),
+        TexSlot::BackTop => (true, SideField::Top),
+        TexSlot::BackMid => (true, SideField::Middle),
+        TexSlot::BackBottom => (true, SideField::Bottom),
+    };
+    FieldKey::Side {
+        back,
+        part,
+    }
+}
+
+pub(crate) fn flat_key(slot: FlatSlot) -> FieldKey {
+    FieldKey::Sector(match slot {
+        FlatSlot::Floor => SectorField::FloorFlat,
+        FlatSlot::Ceil => SectorField::CeilingFlat,
+    })
+}
+
+/// The picker request for `target`, opened on the slot's current name.
+pub(super) fn asset_request(tab: &MapTab, target: TexBrowseTarget) -> DialogRequest {
+    let shown = |key: FieldKey| {
+        owner(&tab.editor, key).map(|owner| tab.drafts.text(&owner, key).to_owned())
+    };
+    let brush = &tab.editor.draw_brush;
+    let current = match target {
+        TexBrowseTarget::LineSlot(slot) => shown(side_key(slot)),
+        TexBrowseTarget::SectorSlot(slot) => shown(flat_key(slot)),
+        TexBrowseTarget::Brush => Some(brush.wall_tex.to_dwd_field().to_owned()),
+        TexBrowseTarget::DrawFloor => Some(brush.floor_flat.to_dwd_field().to_owned()),
+        TexBrowseTarget::DrawCeil => Some(brush.ceil_flat.to_dwd_field().to_owned()),
+        TexBrowseTarget::Patch => None,
+    };
+    DialogRequest::AssetPicker {
+        target,
+        current,
+    }
 }

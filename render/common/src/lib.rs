@@ -129,8 +129,8 @@ impl HealthBleed {
             // the gradient spans the whole column. Thresholds = band end depths.
             let eff = self.band_px.max(shown / BLEED_PAL_COUNT) as i32;
             let off = self.band_off[x];
-            for b in 0..BLEED_PAL_COUNT - 1 {
-                self.bound[x][b] = (((b as i32 + 1) * eff) + off).clamp(0, u16::MAX as i32) as u16;
+            for (b, bound) in self.bound[x].iter_mut().enumerate() {
+                *bound = (((b as i32 + 1) * eff) + off).clamp(0, u16::MAX as i32) as u16;
             }
         }
     }

@@ -485,8 +485,8 @@ impl MapObject {
                 let bm = level.level_data.blockmap();
                 let start = bm.block_offsets[bidx];
                 let end = bm.block_offsets[bidx + 1];
-                for i in start..end {
-                    let mut line = bm.block_lines[i].clone();
+                for line in &bm.block_lines[start..end] {
+                    let mut line = line.clone();
                     if line.valid_count == valid {
                         continue;
                     }
@@ -685,10 +685,7 @@ impl MapObject {
             return solid;
         }
 
-        if thing.flags.contains(MapObjFlag::Solid) {
-            return false;
-        }
-        true
+        !thing.flags.contains(MapObjFlag::Solid)
     }
 
     /// OG `PIT_CheckLine` -- test a linedef against the move bbox. Narrows

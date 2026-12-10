@@ -1,25 +1,37 @@
-//! Background export, BSP and launch jobs; GPUI awaits outcomes on the UI thread.
+//! Background export, BSP, PNG and launch jobs: each runs on a worker thread and resolves as a task.
 
-use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Child;
-use std::rc::Rc;
 use std::thread;
 
 use editor_core::wad_export::{export_map_pwad_with_lumps, export_map_pwad_with_lumps_traced};
 use editor_core::{AnimDef, EditorMap, ExportOptions, Name8, TextureDef};
+use iced::Task;
+use iced::futures::channel::oneshot;
 use wad::Lump;
 use wad::boom::{AnimatedEntry, encode_animated};
 
-use crate::app::preferences as prefs;
-use crate::app::preferences::EditorPreferences;
+use crate::app::preferences::BspAnimPref;
 use crate::app::project;
-use crate::launch::{self, LaunchPlan};
+use crate::app::session::Session;
+use crate::launch::{self, LaunchPlan, MapSlot};
+use crate::level_editor::LevelEditorState;
+use crate::png_export;
+use crate::render::cache::MapRender;
 use crate::render::view::snap;
-use crate::{EditorSession, png_export};
 
-pub enum JobOutcome {
+const LOST: &str = "job thread ended without a result";
+
+/// A launch WAD ready to play; the engine spawns on the UI thread, which owns the child.
+#[derive(Clone)]
+pub(crate) struct LaunchWad {
+    wad: PathBuf,
+    iwad: PathBuf,
+    slot: MapSlot,
+}
+
+#[derive(Clone)]
+pub(crate) enum JobOutcome {
     Export {
         document: u64,
         path: PathBuf,
@@ -32,7 +44,7 @@ pub enum JobOutcome {
         result: Result<Vec<rbsp::BuildEvent>, String>,
     },
     Launch {
-        result: Result<Child, String>,
+        result: Result<LaunchWad, String>,
     },
     /// PNG encode + write of an already-rendered map image.
     PngExport {
@@ -41,15 +53,25 @@ pub enum JobOutcome {
     },
 }
 
-// ── Dispatch ────────────────────────────────────────────────────────────────
-
 pub(crate) struct JobEffect {
     pub(crate) status: String,
+    /// Trace events, present only while their document is the open one.
     pub(crate) build_events: Option<Vec<rbsp::BuildEvent>>,
 }
 
-pub(crate) fn finish(shared: &Rc<RefCell<EditorSession>>, outcome: JobOutcome) -> JobEffect {
-    shared.borrow_mut().job_busy = false;
+/// Runs `work` on a worker; a worker that dies without answering resolves to `lost`.
+fn spawn(work: impl FnOnce() -> JobOutcome + Send + 'static, lost: JobOutcome) -> Task<JobOutcome> {
+    let (sender, receiver) = oneshot::channel();
+    thread::spawn(move || {
+        if sender.send(work()).is_err() {
+            log::warn!("job result dropped: UI receiver gone");
+        }
+    });
+    Task::perform(receiver, move |outcome| outcome.unwrap_or(lost))
+}
+
+pub(crate) fn finish(session: &mut Session, outcome: JobOutcome) -> JobEffect {
+    session.job_busy = false;
     let (document, result, success, failure) = match outcome {
         JobOutcome::Export {
             document,
@@ -73,51 +95,31 @@ pub(crate) fn finish(shared: &Rc<RefCell<EditorSession>>, outcome: JobOutcome) -
         } => (document, result, "BSP built".into(), "build failed"),
         JobOutcome::Launch {
             result,
-        } => {
-            return match result {
-                Ok(child) => {
-                    log::info!("launched (pid {})", child.id());
-                    shared.borrow_mut().launched = Some(child);
-                    JobEffect {
-                        status: "launched".into(),
-                        build_events: None,
-                    }
-                }
-                Err(error) => {
-                    log::error!("launch: {error}");
-                    JobEffect {
-                        status: "launch failed".into(),
-                        build_events: None,
-                    }
-                }
-            };
-        }
+        } => return finish_launch(session, result),
         JobOutcome::PngExport {
             path,
             result,
         } => {
-            return match result {
+            let status = match result {
                 Ok(()) => {
                     log::info!("wrote {}", path.display());
-                    JobEffect {
-                        status: "png exported".into(),
-                        build_events: None,
-                    }
+                    "png exported"
                 }
                 Err(error) => {
                     log::error!("PNG export: {error}");
-                    JobEffect {
-                        status: "png export failed".into(),
-                        build_events: None,
-                    }
+                    "png export failed"
                 }
+            };
+            return JobEffect {
+                status: status.into(),
+                build_events: None,
             };
         }
     };
     match result {
         Ok(events) => JobEffect {
             status: success,
-            build_events: (shared.borrow().document_generation == document).then_some(events),
+            build_events: (session.document_generation == document).then_some(events),
         },
         Err(error) => {
             log::error!("{failure}: {error}");
@@ -129,58 +131,76 @@ pub(crate) fn finish(shared: &Rc<RefCell<EditorSession>>, outcome: JobOutcome) -
     }
 }
 
-// ── Export ──────────────────────────────────────────────────────────────────
-
-pub fn start_export(shared: &Rc<RefCell<EditorSession>>, path: PathBuf) -> bool {
-    let (bytes_in, map_name, opts, extra, traced, tx) = {
-        let state = &mut *shared.borrow_mut();
-        if state.job_busy {
-            log::warn!("export already running");
-            return false;
+fn finish_launch(session: &mut Session, result: Result<LaunchWad, String>) -> JobEffect {
+    let spawned = result.and_then(|ready| {
+        launch::spawn_engine(&session.prefs, &ready.iwad, &ready.wad, ready.slot)
+            .map_err(|e| e.to_string())
+    });
+    let status = match spawned {
+        Ok(child) => {
+            log::info!("launched (pid {})", child.id());
+            session.launched = Some(child);
+            "launched"
         }
-        let Some(map) = &state.map_editor.map else {
-            return false;
-        };
-        let snapshot = match bincode::serialize(map) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                log::error!("snapshot map for export: {e}");
-                return false;
-            }
-        };
-        let opts = ExportOptions {
-            nodes: state.effective_nodes_format(),
-            ..ExportOptions::default()
-        };
-        project::sync_project_assets(state);
-        let extra = project_lumps(state);
-        let traced = state.prefs.bsp_anim != prefs::BspAnimPref::Off;
-        state.job_busy = true;
-        (
-            snapshot,
-            state.map_editor.map_name.clone(),
-            opts,
-            extra,
-            traced,
-            state.job_tx.clone(),
-        )
+        Err(error) => {
+            log::error!("launch: {error}");
+            "launch failed"
+        }
     };
+    JobEffect {
+        status: status.into(),
+        build_events: None,
+    }
+}
 
-    let document = shared.borrow().document_generation;
-    thread::spawn(move || {
-        let outcome = run_export(&bytes_in, &map_name, &opts, extra, traced, &path);
-        if tx
-            .send_blocking(JobOutcome::Export {
+/// Export the open map to `path`; `None` when busy or nothing to export.
+pub(crate) fn export(
+    session: &mut Session,
+    editor: &LevelEditorState,
+    path: PathBuf,
+) -> Option<Task<JobOutcome>> {
+    if session.job_busy {
+        log::warn!("export already running");
+        return None;
+    }
+    let snapshot = snapshot(editor, "export")?;
+    let opts = ExportOptions {
+        nodes: session.effective_nodes_format(),
+        ..ExportOptions::default()
+    };
+    project::sync_project_assets(session);
+    let extra = project_lumps(session);
+    let traced = session.prefs.bsp_anim != BspAnimPref::Off;
+    session.job_busy = true;
+    let document = session.document_generation;
+    let map_name = editor.map_name.clone();
+    let lost = JobOutcome::Export {
+        document,
+        path: path.clone(),
+        result: Err(LOST.to_owned()),
+    };
+    Some(spawn(
+        move || {
+            let result = run_export(&snapshot, &map_name, &opts, extra, traced, &path);
+            JobOutcome::Export {
                 document,
                 path,
-                result: outcome,
-            })
-            .is_err()
-        {
-            log::warn!("export result dropped: UI receiver gone");
+                result,
+            }
+        },
+        lost,
+    ))
+}
+
+fn snapshot(editor: &LevelEditorState, job: &str) -> Option<Vec<u8>> {
+    let map = editor.map.as_ref()?;
+    match bincode::serialize(map) {
+        Ok(bytes) => Some(bytes),
+        Err(e) => {
+            log::error!("snapshot map for {job}: {e}");
+            None
         }
-    });
-    true
+    }
 }
 
 fn run_export(
@@ -189,7 +209,7 @@ fn run_export(
     opts: &ExportOptions,
     extra: Vec<Lump>,
     traced: bool,
-    path: &PathBuf,
+    path: &Path,
 ) -> Result<Vec<rbsp::BuildEvent>, String> {
     let map: EditorMap = bincode::deserialize(snapshot).map_err(|e| e.to_string())?;
     let (bytes, events) = if traced {
@@ -206,88 +226,69 @@ fn run_export(
     Ok(events)
 }
 
-// ── PNG export ──────────────────────────────────────────────────────────────
-
-/// GPU render on the event loop (the context lives there); encode + write on a worker.
-pub fn start_png_export(shared: &Rc<RefCell<EditorSession>>, scale: f32, path: PathBuf) -> bool {
-    let (rgba, width, height, tx) = {
-        let state = &mut *shared.borrow_mut();
-        if state.job_busy {
-            log::warn!("a job is already running");
-            return false;
+/// Render on the UI thread (it owns the scene), encode and write on a worker.
+pub(crate) fn png(
+    session: &mut Session,
+    editor: &LevelEditorState,
+    render: &MapRender,
+    scale: f32,
+    path: PathBuf,
+) -> Option<Task<JobOutcome>> {
+    if session.job_busy {
+        log::warn!("a job is already running");
+        return None;
+    }
+    let gradient = session.sector_gradient().gradient();
+    let (rgba, width, height) = match png_export::render_map_rgba(editor, render, gradient, scale) {
+        Ok(image) => image,
+        Err(e) => {
+            log::error!("png export: {e}");
+            return None;
         }
-        let (rgba, width, height) = match png_export::render_map_rgba(state, scale) {
-            Ok(image) => image,
-            Err(e) => {
-                log::error!("png export: {e}");
-                return false;
-            }
-        };
-        state.job_busy = true;
-        (rgba, width, height, state.job_tx.clone())
     };
-
-    thread::spawn(move || {
-        let outcome = png_export::write_png(&path, width, height, &rgba).map_err(|e| e.to_string());
-        if tx
-            .send_blocking(JobOutcome::PngExport {
+    session.job_busy = true;
+    let lost = JobOutcome::PngExport {
+        path: path.clone(),
+        result: Err(LOST.to_owned()),
+    };
+    Some(spawn(
+        move || {
+            let result =
+                png_export::write_png(&path, width, height, &rgba).map_err(|e| e.to_string());
+            JobOutcome::PngExport {
                 path,
-                result: outcome,
-            })
-            .is_err()
-        {
-            log::warn!("png export result dropped: UI receiver gone");
-        }
-    });
-    true
+                result,
+            }
+        },
+        lost,
+    ))
 }
 
-// ── Build (animation only, no file) ─────────────────────────────────────────
-
-pub fn start_build(shared: &Rc<RefCell<EditorSession>>) -> bool {
-    let (bytes_in, map_name, opts, tx) = {
-        let state = &mut *shared.borrow_mut();
-        if state.job_busy {
-            log::warn!("a job is already running");
-            return false;
-        }
-        let Some(map) = &state.map_editor.map else {
-            return false;
-        };
-        let snapshot = match bincode::serialize(map) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                log::error!("snapshot map for build: {e}");
-                return false;
-            }
-        };
-        let opts = ExportOptions {
-            nodes: state.effective_nodes_format(),
-            ..ExportOptions::default()
-        };
-        state.job_busy = true;
-        (
-            snapshot,
-            state.map_editor.map_name.clone(),
-            opts,
-            state.job_tx.clone(),
-        )
+/// Build the BSP for its trace events only; no file is written.
+pub(crate) fn build(session: &mut Session, editor: &LevelEditorState) -> Option<Task<JobOutcome>> {
+    if session.job_busy {
+        log::warn!("a job is already running");
+        return None;
+    }
+    let snapshot = snapshot(editor, "build")?;
+    let opts = ExportOptions {
+        nodes: session.effective_nodes_format(),
+        ..ExportOptions::default()
     };
-
-    let document = shared.borrow().document_generation;
-    thread::spawn(move || {
-        let result = run_build(&bytes_in, &map_name, &opts);
-        if tx
-            .send_blocking(JobOutcome::Build {
-                document,
-                result,
-            })
-            .is_err()
-        {
-            log::warn!("build result dropped: UI receiver gone");
-        }
-    });
-    true
+    session.job_busy = true;
+    let document = session.document_generation;
+    let map_name = editor.map_name.clone();
+    let lost = JobOutcome::Build {
+        document,
+        result: Err(LOST.to_owned()),
+    };
+    Some(spawn(
+        move || JobOutcome::Build {
+            document,
+            result: run_build(&snapshot, &map_name, &opts),
+        },
+        lost,
+    ))
 }
 
 fn run_build(
@@ -301,95 +302,67 @@ fn run_build(
     Ok(events)
 }
 
-// ── Launch (play-test) ──────────────────────────────────────────────────────
-
+/// Write the play-test WAD from the clicked spot; the engine starts when the outcome arrives.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "map and viewport coordinates deliberately use float precision; GPU and image records retain their packed widths"
 )]
-pub fn start_launch(shared: &Rc<RefCell<EditorSession>>) -> bool {
-    let (snapshot, plan, prefs, iwad, tx) = {
-        let state = &mut *shared.borrow_mut();
-        if state.job_busy {
-            log::warn!("a job is already running");
-            return false;
-        }
-        if let Some(child) = &mut state.launched
-            && child.try_wait().ok().flatten().is_none()
-        {
-            log::warn!("previous launch still running");
-            return false;
-        }
-        let Some(iwad) = state.iwad.clone() else {
-            log::warn!("no IWAD known - cannot launch");
-            return false;
-        };
-        let Some(map) = &state.map_editor.map else {
-            return false;
-        };
-        let click = state.map_editor.cursor_world;
-        let snapped = [
-            snap(click[0], state.map_editor.grid) as i32,
-            snap(click[1], state.map_editor.grid) as i32,
-        ];
-        let launch_type = state.effective_launch_type();
-        let nodes = state.effective_nodes_format();
-        let plan =
-            match launch::plan_launch(map, &state.map_editor.map_name, launch_type, nodes, snapped)
-            {
-                Ok(plan) => plan,
-                Err(e) => {
-                    log::error!("launch: {e}");
-                    return false;
-                }
-            };
-        let snapshot = match bincode::serialize(map) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                log::error!("snapshot map for launch: {e}");
-                return false;
-            }
-        };
-        state.job_busy = true;
-        (
-            snapshot,
-            plan,
-            state.prefs.clone(),
-            iwad,
-            state.job_tx.clone(),
-        )
+pub(crate) fn launch(session: &mut Session, editor: &LevelEditorState) -> Option<Task<JobOutcome>> {
+    if session.job_busy {
+        log::warn!("a job is already running");
+        return None;
+    }
+    if let Some(child) = &mut session.launched
+        && child.try_wait().ok().flatten().is_none()
+    {
+        log::warn!("previous launch still running");
+        return None;
+    }
+    let Some(iwad) = session.iwad.clone() else {
+        log::warn!("no IWAD known - cannot launch");
+        return None;
     };
-
-    thread::spawn(move || {
-        let result = run_launch(&snapshot, &plan, &prefs, &iwad);
-        if tx
-            .send_blocking(JobOutcome::Launch {
-                result,
-            })
-            .is_err()
-        {
-            log::warn!("launch result dropped: UI receiver gone");
+    let map = editor.map.as_ref()?;
+    let click = editor.cursor_world;
+    let snapped = [
+        snap(click[0], editor.grid) as i32,
+        snap(click[1], editor.grid) as i32,
+    ];
+    let launch_type = session.effective_launch_type();
+    let nodes = session.effective_nodes_format();
+    let plan = match launch::plan_launch(map, &editor.map_name, launch_type, nodes, snapped) {
+        Ok(plan) => plan,
+        Err(e) => {
+            log::error!("launch: {e}");
+            return None;
         }
-    });
-    true
+    };
+    let snapshot = snapshot(editor, "launch")?;
+    session.job_busy = true;
+    let lost = JobOutcome::Launch {
+        result: Err(LOST.to_owned()),
+    };
+    Some(spawn(
+        move || JobOutcome::Launch {
+            result: write_launch(&snapshot, &plan, iwad),
+        },
+        lost,
+    ))
 }
 
-fn run_launch(
-    snapshot: &[u8],
-    plan: &LaunchPlan,
-    prefs: &EditorPreferences,
-    iwad: &Path,
-) -> Result<Child, String> {
+fn write_launch(snapshot: &[u8], plan: &LaunchPlan, iwad: PathBuf) -> Result<LaunchWad, String> {
     let mut map: EditorMap = bincode::deserialize(snapshot).map_err(|e| e.to_string())?;
-    let wad_path = launch::export_launch_wad(&mut map, plan).map_err(|e| e.to_string())?;
-    launch::spawn_engine(prefs, iwad, &wad_path, plan.slot).map_err(|e| e.to_string())
+    let wad = launch::export_launch_wad(&mut map, plan).map_err(|e| e.to_string())?;
+    Ok(LaunchWad {
+        wad,
+        iwad,
+        slot: plan.slot,
+    })
 }
-
-// ── Shared helpers ──────────────────────────────────────────────────────────
 
 /// Lumps after the map: imported patches, TEXTURE1/2+PNAMES (if edited), ANIMATED (if defined).
-fn project_lumps(state: &EditorSession) -> Vec<Lump> {
-    let Some(project) = &state.project else {
+fn project_lumps(session: &Session) -> Vec<Lump> {
+    let Some(project) = &session.project else {
         return Vec::new();
     };
     let mut lumps = Vec::new();

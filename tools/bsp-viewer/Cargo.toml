@@ -19,15 +19,13 @@ simplelog.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 glam.workspace = true
-gpui.workspace = true
+iced.workspace = true
 ui-common.workspace = true
-image.workspace = true
-tiny-skia = "0.12"
 software3d.workspace = true
 pic-data.workspace = true
 render-common.workspace = true
 math.workspace = true
 
 [dev-dependencies]
+iced_test.workspace = true
 test-utils.workspace = true
-gpui = { workspace = true, features = ["test-support"] }

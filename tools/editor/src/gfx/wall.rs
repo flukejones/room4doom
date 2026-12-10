@@ -1,9 +1,9 @@
 //! Wall-elevation and flat rendering; no `pic-data` dependency.
 
-use crate::gfx::image::{UiImage, UiPixels};
 use editor_core::Name8;
+use iced::widget::image::Handle;
 
-use super::put_palette_color;
+use super::{put_palette_color, rgba_handle};
 use crate::assets::EditorAssets;
 
 const GAP_FILL: [u8; 4] = [0x20, 0x20, 0x20, 0x90];
@@ -28,24 +28,21 @@ pub fn render_wall(
     bands: &[WallBand],
     width_world: f32,
     px_per_unit: f32,
-) -> Option<UiImage> {
+) -> Option<Handle> {
     let total: f32 = bands.iter().map(|b| b.height.max(0.0)).sum();
-    let width = (width_world * px_per_unit).round().max(1.0) as u32;
-    let height = (total * px_per_unit).round().max(1.0) as u32;
+    let width = (width_world * px_per_unit).round().max(1.0) as usize;
+    let height = (total * px_per_unit).round().max(1.0) as usize;
     if total <= 0.0 || width_world <= 0.0 {
         return None;
     }
 
-    let mut buf = UiPixels::new(width, height);
-    let bytes = buf.make_mut_bytes();
-    bytes.fill(0);
-
-    let palette = *assets.palette();
+    let mut bytes = vec![0; width * height * 4];
+    let palette = assets.palette();
     let mut band_top = 0.0f32;
     for band in bands {
         let band_px = band.height.max(0.0) * px_per_unit;
-        let y0 = band_top.round() as u32;
-        let y1 = ((band_top + band_px).round() as u32).min(height);
+        let y0 = band_top.round() as usize;
+        let y1 = ((band_top + band_px).round() as usize).min(height);
         band_top += band_px;
 
         let pic = band
@@ -54,7 +51,7 @@ pub fn render_wall(
             .and_then(|t| assets.composed(&t));
         for y in y0..y1 {
             for x in 0..width {
-                let at = ((y * width + x) * 4) as usize;
+                let at = (y * width + x) * 4;
                 let world_x = x as f32 / px_per_unit;
                 let world_y = (y as f32 - y0 as f32) / px_per_unit;
                 let row = world_y as usize;
@@ -67,21 +64,21 @@ pub fn render_wall(
                         let tx = (world_x as usize) % pic.width;
                         let ty = row % pic.height;
                         let index = pic.data[tx * pic.height + ty];
-                        put_palette_color(&mut bytes[at..at + 4], &palette, index);
+                        put_palette_color(&mut bytes[at..at + 4], palette, index);
                     }
                     _ => bytes[at..at + 4].copy_from_slice(&GAP_FILL),
                 }
             }
         }
     }
-    Some(UiImage::from_rgba8(buf))
+    Some(rgba_handle(width, height, bytes))
 }
 
 /// Render a flat as a `side`-px square (nearest); missing flat → gap fill.
-pub fn render_flat_square(assets: &EditorAssets, name: Name8, side: u32) -> UiImage {
-    let mut buf = UiPixels::new(side, side);
-    let bytes = buf.make_mut_bytes();
-    let palette = *assets.palette();
+pub fn render_flat_square(assets: &EditorAssets, name: Name8, side: u32) -> Handle {
+    let side = side as usize;
+    let mut bytes = vec![0; side * side * 4];
+    let palette = assets.palette();
 
     let pic = (!name.is_empty())
         .then(|| assets.iwad_flat_num(&name))
@@ -89,17 +86,17 @@ pub fn render_flat_square(assets: &EditorAssets, name: Name8, side: u32) -> UiIm
         .map(|num| &assets.iwad_flats()[num].flat);
     for y in 0..side {
         for x in 0..side {
-            let at = ((y * side + x) * 4) as usize;
+            let at = (y * side + x) * 4;
             match pic {
                 Some(pic) => {
-                    let tx = (x as usize * pic.width) / side as usize;
-                    let ty = (y as usize * pic.height) / side as usize;
+                    let tx = (x * pic.width) / side;
+                    let ty = (y * pic.height) / side;
                     let index = pic.data[ty * pic.width + tx];
-                    put_palette_color(&mut bytes[at..at + 4], &palette, index);
+                    put_palette_color(&mut bytes[at..at + 4], palette, index);
                 }
                 None => bytes[at..at + 4].copy_from_slice(&GAP_FILL),
             }
         }
     }
-    UiImage::from_rgba8(buf)
+    rgba_handle(side, side, bytes)
 }

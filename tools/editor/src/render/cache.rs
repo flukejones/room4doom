@@ -1,20 +1,29 @@
 //! Derived geometry, texture and lighting caches for the open map.
 
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::Arc;
+
+use editor_core::{EditorMap, LineDef, LineKey, SectorKey, VertKey};
+
 use super::atlas::AtlasMaps;
-use super::frame3d::SurfaceSlots;
+use super::frame::WireKey;
+use super::frame3d::SurfaceKey;
 use super::input::{SectorFill, Selection};
+use super::scene::{LineInst, MapScene, MarkerInst};
+use super::spans::SpanTable;
+use super::sprites::ThingSpriteCache;
 use super::triangulate::SectorTris;
-use super::wgpu::{LineInst, MarkerInst};
 use crate::assets::AssetGen;
 use crate::light_anim::SectorLight;
-use editor_core::{EditorMap, LineDef, LineKey, SectorKey, VertKey};
-use std::collections::HashMap;
 
 /// Render caches for the open map; replaced wholesale on map load.
 #[derive(Default)]
 pub(crate) struct MapRender {
-    pub(crate) preview_lines: Vec<LineInst>,
-    pub(crate) preview_markers: Vec<MarkerInst>,
+    /// Shared with the canvas primitive; written through [`MapScene::edit`].
+    pub(crate) scene: Arc<MapScene>,
+    /// Decoded thing icons for the loaded resources; dropped when they are replaced.
+    pub(crate) thing_sprites: Option<ThingSpriteCache>,
     pub(crate) links: MapLinks,
     /// Swept sector fill triangles, keyed by sector; dirty sectors re-triangulate in place.
     pub(crate) sector_tris: SectorTris,
@@ -45,7 +54,26 @@ pub(crate) struct MapRender {
     /// Resource set that produced the current atlases; local asset counters restart on reload.
     pub(crate) last_resource_generation: Option<u64>,
     /// Surface3d span table: per-sector fills + per-line walls over the CPU mirror.
-    pub(crate) surface_slots: SurfaceSlots,
+    pub(crate) surface_slots: SpanTable<SurfaceKey>,
+    /// Wire span table over `scene.wire`: per-line band outlines + per-vertex posts; empty outside None fill.
+    pub(crate) wire_slots: SpanTable<WireKey>,
+}
+
+impl MapRender {
+    /// Replace the transient overlay; identical contents leave the scene revision alone.
+    pub(crate) fn set_overlay(&mut self, lines: Vec<LineInst>, markers: Vec<MarkerInst>) {
+        let scene = &self.scene;
+        if bytemuck::cast_slice::<LineInst, u8>(&lines)
+            == bytemuck::cast_slice::<LineInst, u8>(&scene.overlay_lines)
+            && bytemuck::cast_slice::<MarkerInst, u8>(&markers)
+                == bytemuck::cast_slice::<MarkerInst, u8>(&scene.overlay_markers)
+        {
+            return;
+        }
+        let scene = MapScene::edit(&mut self.scene);
+        scene.overlay_lines = Arc::new(lines);
+        scene.overlay_markers = Arc::new(markers);
+    }
 }
 
 /// Incidence in the last-synced map, updated with its changed line records.
@@ -86,11 +114,7 @@ impl MapLinks {
         changed: &[LineKey],
         removed: &[LineKey],
     ) {
-        fn remove<K: Eq + std::hash::Hash>(
-            index: &mut HashMap<K, Vec<LineKey>>,
-            key: &K,
-            line: LineKey,
-        ) {
+        fn remove<K: Eq + Hash>(index: &mut HashMap<K, Vec<LineKey>>, key: &K, line: LineKey) {
             if let Some(lines) = index.get_mut(key) {
                 lines.retain(|&candidate| candidate != line);
                 if lines.is_empty() {

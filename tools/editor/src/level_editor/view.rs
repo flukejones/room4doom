@@ -47,9 +47,8 @@ impl LevelEditorState {
                 else {
                     continue;
                 };
-                let [a, b, c] = self.surface_mesh[tri..tri + 3] else {
-                    continue;
-                };
+                let mesh = &self.surface_mesh;
+                let (a, b, c) = (mesh.get(tri), mesh.get(tri + 1), mesh.get(tri + 2));
                 if a.surface != SURFACE_FLOOR {
                     continue;
                 }
@@ -90,7 +89,7 @@ impl LevelEditorState {
         let map = self.map.as_ref()?;
         let (origin, dir) = self.pick_ray(pos)?;
         let hit = pick_mesh(&self.surface_mesh, origin, dir)?;
-        let v = self.surface_mesh[hit.tri];
+        let v = self.surface_mesh.get(hit.tri);
         let kind = if v.surface == SURFACE_FLOOR || v.surface == SURFACE_CEIL {
             PickKind::Sector(map.sectors.key_at_slot(v.sector)?)
         } else {
@@ -139,7 +138,7 @@ impl LevelEditorState {
                     Leaf::Tri {
                         tri: i,
                     } => {
-                        let tri = [tris[i], tris[i + 1], tris[i + 2]];
+                        let tri = [*tris.get(i), *tris.get(i + 1), *tris.get(i + 2)];
                         if let Some(t) =
                             ray_hits_tri(origin, dir, tri[0].pos, tri[1].pos, tri[2].pos)
                             && face.is_none_or(|(bt, _)| t < bt)
@@ -225,7 +224,7 @@ impl LevelEditorState {
         if let Some((_, t, lk, index)) = edge
             && t <= occluder
         {
-            let v = &tris[index];
+            let v = tris.get(index);
             let mut picked = hit(PickKind::Linedef(lk), ray_point(origin, dir, t), v.pos[2]);
             picked.surface = self.edge_surface(lk, v);
             return Some(picked);
@@ -237,7 +236,7 @@ impl LevelEditorState {
             return Some(hit(PickKind::Thing(tk), ray_point(origin, dir, tt), gz));
         }
         let (ft, fi) = face?;
-        let v = self.surface_mesh[fi];
+        let v = *self.surface_mesh.get(fi);
         if matches!(mode, SelectMode::Sector | SelectMode::All) {
             let s = if v.surface == SURFACE_FLOOR || v.surface == SURFACE_CEIL {
                 map.sectors.key_at_slot(v.sector)
@@ -340,6 +339,7 @@ impl LevelEditorState {
     }
 
     /// Pinch zoom; `factor` is the delta since the previous step.
+    #[cfg(target_os = "macos")]
     pub fn handle_pinch(&mut self, factor: f32, at: [f32; 2]) -> Damage {
         if factor <= 0.0 || (factor - 1.0).abs() < f32::EPSILON {
             return Damage::None;
@@ -417,10 +417,6 @@ impl LevelEditorState {
 
     pub fn set_projection(&mut self, projection: Projection) -> Damage {
         self.camera.set_projection(projection).into()
-    }
-
-    pub fn projection(&self) -> Projection {
-        self.camera.projection()
     }
 
     /// Set orbit pivot: selection centre → picked part → ground plane.

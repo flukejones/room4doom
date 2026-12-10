@@ -1,19 +1,23 @@
-//! Source tree, project files and column interaction.
+//! The source tree: loaded WADs, then the project folder.
 
-use crate::app::preferences;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
 
-use editor_core::load_map_ron;
-use gpui::{
-    AnyElement, Context, CursorStyle, MouseButton, Pixels, ScrollStrategy, div, prelude::*, px,
-    uniform_list,
-};
-use ui_common::widgets::{Button, ButtonStyle, Icon, IconName, Label, ListItem, prelude::*};
+use editor_core::{Project, load_map_ron};
+use iced::Length;
+use iced::alignment::Vertical;
+use iced::widget::{Column, Row, Widget as _, space, text};
+use ui_common::Element;
+use ui_common::icons::{Icon, icon};
+use ui_common::metrics::{GAP, ROW_MIN, TEXT_SIZE};
+use ui_common::virtual_list::virtual_list;
+use ui_common::widgets::{button, label, row_label, tool_button};
 
-use super::{Column, ColumnDrag, MapSource, WadBrowser};
+use super::preview::{Content, Wireframe};
+use super::{MapSource, Message, TREE_LIST, WadTab, lumps};
+use crate::app::action::Action;
+use crate::app::session::Session;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum NodeKey {
@@ -23,7 +27,7 @@ pub(super) enum NodeKey {
 }
 
 #[derive(Clone)]
-pub(super) enum LeafRef {
+enum Leaf {
     Wad(usize),
     File(PathBuf),
 }
@@ -34,16 +38,16 @@ pub(super) struct TreeNode {
     depth: usize,
     pub(super) expandable: bool,
     pub(super) expanded: bool,
-    leaf: Option<LeafRef>,
+    leaf: Option<Leaf>,
 }
 
-impl WadBrowser {
-    pub(super) fn rebuild_tree(&mut self) {
+impl WadTab {
+    pub(super) fn rebuild_tree(&mut self, session: &Session) {
         let selected = self
-            .selected_tree
-            .and_then(|i| self.nodes.get(i))
+            .selected_node
+            .and_then(|index| self.nodes.get(index))
             .map(|node| node.key.clone());
-        let mut nodes = self
+        let mut nodes: Vec<TreeNode> = self
             .wads
             .iter()
             .enumerate()
@@ -57,19 +61,18 @@ impl WadBrowser {
                 depth: 0,
                 expandable: false,
                 expanded: false,
-                leaf: Some(LeafRef::Wad(index)),
+                leaf: Some(Leaf::Wad(index)),
             })
             .collect();
-        let state = self.shared.borrow();
-        if let Some(dir) = state.project.as_ref().and_then(|project| project.dir()) {
+        if let Some(dir) = session.project.as_ref().and_then(Project::dir) {
             append_directory(&mut nodes, dir, 0, &self.expanded);
         }
         self.nodes = nodes;
-        self.selected_tree =
+        self.selected_node =
             selected.and_then(|key| self.nodes.iter().position(|node| node.key == key));
     }
 
-    pub(super) fn toggle_expand(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn toggle(&mut self, index: usize, session: &Session) {
         let Some(node) = self.nodes.get(index).filter(|node| node.expandable) else {
             return;
         };
@@ -77,39 +80,33 @@ impl WadBrowser {
         if !self.expanded.remove(&key) {
             self.expanded.insert(key);
         }
-        self.rebuild_tree();
-        cx.notify();
+        self.rebuild_tree(session);
     }
 
-    pub(super) fn select_tree(&mut self, index: usize, cx: &mut Context<Self>) {
+    pub(super) fn select_node(&mut self, index: usize) {
         let Some(node) = self.nodes.get(index) else {
             return;
         };
         let leaf = node.leaf.clone();
-        self.selected_tree = Some(index);
+        self.selected_node = Some(index);
         self.selected_map = None;
         self.selected_lump = None;
         self.preview.clear();
         self.selected_wad = match leaf {
-            Some(LeafRef::Wad(index)) => Some(index),
-            _ => None,
+            Some(Leaf::Wad(wad)) => Some(wad),
+            Some(Leaf::File(_)) | None => None,
         };
         if let Some(wad) = self.selected_wad {
-            self.lumps = super::lumps::rows(&self.wads[wad].wad);
+            self.lumps = lumps::rows(&self.wads[wad].wad);
             self.filter_lumps();
-        } else if let Some(LeafRef::File(path)) = leaf {
+        } else if let Some(Leaf::File(path)) = leaf {
             self.show_file(&path);
         }
-        self.tree_scroll
-            .scroll_to_item(index, ScrollStrategy::Nearest);
-        cx.notify();
     }
 
-    pub(super) fn activate_tree(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.select_tree(index, cx);
-        if self.selected_map.is_some() {
-            self.open_map(cx);
-        }
+    pub(super) fn activate_node(&mut self, index: usize) -> Action {
+        self.select_node(index);
+        self.open_map()
     }
 
     fn show_file(&mut self, path: &Path) {
@@ -121,125 +118,75 @@ impl WadBrowser {
             match load_map_ron(path) {
                 Ok(map) => {
                     self.selected_map = Some(MapSource::Ron(path.to_path_buf()));
-                    self.preview.wireframe = Some(super::preview::Wireframe::from_map(&map));
+                    self.preview.content = Content::Wireframe(Wireframe::from_map(&map));
                     return;
                 }
                 Err(error) => log::error!("Preview {}: {error}", path.display()),
             }
         }
-        let size = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-        self.preview.text = format!("{}\n{size} bytes", path.display());
+        self.preview.content = Content::Text(match fs::metadata(path) {
+            Ok(meta) => format!("{}\n{} bytes", path.display(), meta.len()),
+            Err(error) => format!("{}\n{error}", path.display()),
+        });
     }
 
-    pub(super) fn tree_column(&self, cx: &Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .h_full()
-            .min_h_0()
-            .p_3()
-            .gap_2()
-            .child(Label::new("Project"))
-            .child(
-                Button::new("load-pwad", "Load PWAD…")
-                    .style(ButtonStyle::Filled)
-                    .on_click(cx.listener(|_, _, _, cx| Self::load_pwad(cx))),
-            )
-            .child(
-                uniform_list(
-                    "source-tree",
-                    self.nodes.len(),
-                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                        range.map(|index| this.tree_row(index, cx)).collect()
-                    }),
-                )
-                .flex_1()
-                .min_h_0()
-                .track_scroll(&self.tree_scroll),
-            )
-            .into_any_element()
+    pub(super) fn tree_view(&self) -> Element<'_, Message> {
+        let list = virtual_list(
+            TREE_LIST,
+            &self.tree_scroll,
+            self.nodes.len(),
+            ROW_MIN,
+            |index| self.tree_row(index),
+            Message::TreeScrolled,
+        );
+        Column::with_children([
+            label("Project").boxed(),
+            button("Load PWAD…").on_press(Message::LoadPwad).boxed(),
+            list,
+        ])
+        .spacing(GAP)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .boxed()
     }
 
-    fn tree_row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "tree depth is a handful of folder levels"
+    )]
+    fn tree_row(&self, index: usize) -> Element<'_, Message> {
         let node = &self.nodes[index];
-        let mut row = ListItem::new(("tree", index))
-            .height(px(32.))
-            .indent_level(node.depth)
-            .indent_step_size(px(14.))
-            .toggle_state(self.selected_tree == Some(index))
-            .aria_label(node.label.clone())
-            .start_slot(Icon::new(if matches!(node.leaf, Some(LeafRef::File(_))) {
-                IconName::FileGeneric
+        let toggle = if node.expandable {
+            let chevron = if node.expanded {
+                Icon::ChevronDown
             } else {
-                IconName::Folder
-            }))
-            .child(Label::new(node.label.clone()).truncate());
-        if node.expandable {
-            row = row
-                .toggle(node.expanded)
-                .on_toggle(cx.listener(move |this, _, _, cx| this.toggle_expand(index, cx)));
-        }
-        row.on_click(
-            cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                this.focus(window, cx);
-                this.lumps_focused = false;
-                if event.click_count() >= 2 {
-                    this.activate_tree(index, cx);
-                } else {
-                    this.select_tree(index, cx);
-                }
-            }),
-        )
-        .into_any_element()
-    }
-
-    pub(super) fn splitter(&self, column: Column, cx: &Context<Self>) -> AnyElement {
-        let (id, width) = match column {
-            Column::Tree => ("tree-splitter", self.tree_width),
-            Column::Lumps => ("lump-splitter", self.lump_width),
+                Icon::ChevronRight
+            };
+            tool_button(icon(chevron, TEXT_SIZE, text::secondary), false)
+                .padding(0.)
+                .on_press(Message::Toggle(index))
+                .boxed()
+        } else {
+            space().width(TEXT_SIZE).boxed()
         };
-        div()
-            .id(id)
-            .w(px(5.))
-            .h_full()
-            .flex_shrink_0()
-            .cursor(CursorStyle::ResizeLeftRight)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.column_drag = Some(ColumnDrag {
-                        column,
-                        start: event.position.x.into(),
-                        width,
-                    });
-                    cx.stop_propagation();
-                }),
-            )
-            .into_any_element()
-    }
-
-    pub(super) fn update_columns(&mut self, x: Pixels) -> bool {
-        let Some(drag) = &self.column_drag else {
-            return false;
+        let kind = if matches!(node.leaf, Some(Leaf::File(_))) {
+            Icon::FileGeneric
+        } else {
+            Icon::Folder
         };
-        let width = drag.width + f32::from(x) - drag.start;
-        match drag.column {
-            Column::Tree => self.tree_width = width.clamp(180., 640.),
-            Column::Lumps => self.lump_width = width.clamp(240., 640.),
-        }
-        true
-    }
-
-    pub(crate) fn finish_column_drag(&mut self) {
-        if self.column_drag.take().is_none() {
-            return;
-        }
-        let mut state = self.shared.borrow_mut();
-        state.prefs.browser_tree_w = self.tree_width;
-        state.prefs.browser_lump_w = self.lump_width;
-        if let Err(error) = preferences::save_prefs(&state.prefs) {
-            log::warn!("Save browser column widths: {error}");
-        }
+        let content = Row::with_children([
+            space().width(node.depth as f32 * GAP).boxed(),
+            toggle,
+            icon(kind, TEXT_SIZE, text::secondary),
+            row_label(node.label.as_str()).boxed(),
+        ])
+        .spacing(GAP / 2.)
+        .align_y(Vertical::Center);
+        tool_button(content.boxed(), self.selected_node == Some(index))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .on_press(Message::Node(index))
+            .boxed()
     }
 }
 
@@ -247,10 +194,14 @@ fn append_directory(
     nodes: &mut Vec<TreeNode>,
     dir: &Path,
     depth: usize,
-    expanded: &std::collections::HashSet<NodeKey>,
+    expanded: &HashSet<NodeKey>,
 ) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            log::warn!("List {}: {error}", dir.display());
+            return;
+        }
     };
     let mut entries: Vec<_> = entries.flatten().collect();
     entries.sort_by_key(|entry| entry.file_name());
@@ -269,7 +220,7 @@ fn append_directory(
             depth,
             expandable: is_dir,
             expanded: open,
-            leaf: (!is_dir).then(|| LeafRef::File(path.clone())),
+            leaf: (!is_dir).then(|| Leaf::File(path.clone())),
         });
         if is_dir && open {
             append_directory(nodes, &path, depth + 1, expanded);
@@ -278,7 +229,15 @@ fn append_directory(
 }
 
 pub(super) fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.display().to_string())
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    )
+}
+
+pub(super) fn file_stem(path: &Path) -> String {
+    path.file_stem().map_or_else(
+        || path.display().to_string(),
+        |stem| stem.to_string_lossy().into_owned(),
+    )
 }

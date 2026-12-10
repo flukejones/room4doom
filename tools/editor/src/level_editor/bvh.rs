@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::mem;
 
 use crate::render::frame3d::Vert3D;
+use crate::render::paged::PagedVec;
 
 const LEAF_SIZE: usize = 4;
 const PARALLEL_EPS: f32 = 1e-8;
@@ -127,12 +128,12 @@ impl Aabb {
 }
 
 /// Bounds of one mesh triangle starting at vertex `at`.
-fn tri_bounds(mesh: &[Vert3D], at: usize) -> Aabb {
+fn tri_bounds(mesh: &PagedVec<Vert3D>, at: usize) -> Aabb {
     let mut b = Aabb::empty();
     if at + 3 <= mesh.len() {
-        b.expand(mesh[at].pos);
-        b.expand(mesh[at + 1].pos);
-        b.expand(mesh[at + 2].pos);
+        b.expand(mesh.get(at).pos);
+        b.expand(mesh.get(at + 1).pos);
+        b.expand(mesh.get(at + 2).pos);
     }
     b
 }
@@ -148,7 +149,7 @@ fn thing_bounds(centre: [f32; 2], z: f32, half: [f32; 2]) -> Aabb {
     b
 }
 
-fn leaf_bounds(leaf: &Leaf, mesh: &[Vert3D]) -> Aabb {
+fn leaf_bounds(leaf: &Leaf, mesh: &PagedVec<Vert3D>) -> Aabb {
     match *leaf {
         Leaf::Tri {
             tri,
@@ -163,7 +164,7 @@ fn leaf_bounds(leaf: &Leaf, mesh: &[Vert3D]) -> Aabb {
 }
 
 impl MeshBvh {
-    pub fn build(mesh: &[Vert3D], things: &[ThingLeaf]) -> Self {
+    pub fn build(mesh: &PagedVec<Vert3D>, things: &[ThingLeaf]) -> Self {
         let mut items: Vec<(Aabb, Leaf)> = Vec::with_capacity(mesh.len() / 3 + things.len());
         let mut i = 0;
         while i + 3 <= mesh.len() {
@@ -196,7 +197,7 @@ impl MeshBvh {
     }
 
     /// True when the leaf set still matches `mesh` + `things` — refit is valid, else rebuild.
-    pub fn covers(&self, mesh: &[Vert3D], things: &[ThingLeaf]) -> bool {
+    pub fn covers(&self, mesh: &PagedVec<Vert3D>, things: &[ThingLeaf]) -> bool {
         let tri_leaves = self
             .order
             .iter()
@@ -225,7 +226,7 @@ impl MeshBvh {
     }
 
     /// Recompute all AABBs bottom-up (children index after their parent, so a reverse sweep suffices).
-    pub fn refit(&mut self, mesh: &[Vert3D], things: &[ThingLeaf]) {
+    pub fn refit(&mut self, mesh: &PagedVec<Vert3D>, things: &[ThingLeaf]) {
         let by_id: HashMap<u32, &ThingLeaf> = things.iter().map(|t| (t.id, t)).collect();
         for leaf in &mut self.order {
             if let Leaf::Thing {
@@ -397,7 +398,7 @@ mod tests {
     use crate::render::triangulate::build_sector_tris;
     use std::collections::HashMap;
 
-    fn e1m1_mesh() -> Vec<Vert3D> {
+    fn e1m1_mesh() -> PagedVec<Vert3D> {
         let wad = wad::WadData::new(&test_utils::doom1_wad_path());
         let map = editor_core::import_wad_map(&wad, "E1M1").expect("E1M1 imports");
         let tris = build_sector_tris(&map);
@@ -425,7 +426,7 @@ mod tests {
         clippy::cast_precision_loss,
         reason = "map and viewport coordinates deliberately use float precision; GPU and image records retain their packed widths"
     )]
-    fn assert_gather_never_prunes(bvh: &MeshBvh, mesh: &[Vert3D], label: &str) {
+    fn assert_gather_never_prunes(bvh: &MeshBvh, mesh: &PagedVec<Vert3D>, label: &str) {
         let mut leaves = Vec::new();
         let mut checked = 0;
         let dir = [0.0, 0.0, -1.0];
@@ -463,12 +464,13 @@ mod tests {
         let mut mesh = e1m1_mesh();
         let mut bvh = MeshBvh::build(&mesh, &[]);
         // Nudge every vertex in a band of the map, as a big multi-select move would.
-        for v in mesh
-            .iter_mut()
-            .filter(|v| v.pos[0] > 500.0 && v.pos[0] < 1500.0)
-        {
-            v.pos[0] += 96.0;
-            v.pos[1] -= 48.0;
+        for i in 0..mesh.len() {
+            let mut v = *mesh.get(i);
+            if v.pos[0] > 500.0 && v.pos[0] < 1500.0 {
+                v.pos[0] += 96.0;
+                v.pos[1] -= 48.0;
+                mesh.set(i, v);
+            }
         }
         assert!(bvh.covers(&mesh, &[]), "leaf set unchanged by a value edit");
         bvh.refit(&mesh, &[]);

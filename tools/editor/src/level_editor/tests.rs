@@ -7,9 +7,13 @@ use editor_core::{
     Vertex, derive_sectors, import_wad_map, validate,
 };
 
+use ui_common::appearance::CanvasColors;
+
+use crate::app::{preferences::EditorPreferences, session::Session};
 use crate::level_editor::draw::default_sector;
 use crate::level_editor::state::{Damage, SelItem};
 use crate::render::frame::build_preview;
+use crate::tabs::map_editor::{self, MapCommand, MapTab};
 
 fn line_key(map: &EditorMap, i: usize) -> LineKey {
     map.lines.keys().nth(i).expect("line exists")
@@ -118,7 +122,7 @@ fn line_tool_draws_with_snap_and_vertex_reuse() {
     assert_eq!((p2.x, p2.y), (64.0, 0.0));
     assert!(map.sectors.is_empty(), "a lone line creates no sector");
     assert_eq!(first.front.sector, None, "front faces the void");
-    assert!(app.dirty);
+    assert!(app.undo.is_dirty());
 
     draw_line(&mut app, [63.0, 1.0], [64.0, 66.0]);
     let map = app.map.as_ref().expect("map");
@@ -302,7 +306,7 @@ fn draw_preview_uses_committed_floor_instead_of_grid_plane() {
         &mut lines,
         &mut markers,
         &app.overlay,
-        &Default::default(),
+        &CanvasColors::PRINT,
         1.0,
         app.camera.grid_z(),
     );
@@ -348,7 +352,7 @@ fn thing_move_preview_uses_destination_floor() {
             &mut lines,
             &mut markers,
             &app.overlay,
-            &Default::default(),
+            &CanvasColors::PRINT,
             1.0,
             app.camera.grid_z(),
         );
@@ -1428,18 +1432,6 @@ fn delete_selection_removes_and_undo_restores() {
 }
 
 #[test]
-fn get_tool_samples_facing_sector() {
-    let mut app = app_with_map();
-    app.set_tool(Tool::Sector);
-    click_at(&mut app, [1056.0, -3616.0]);
-    assert!(app.sampled_sector.is_some());
-
-    app.sampled_sector = None;
-    click_at(&mut app, [1056.0, -3800.0]);
-    assert_eq!(app.sampled_sector, None);
-}
-
-#[test]
 fn sector_sample_damages_so_highlight_repaints() {
     let mut app = app_with_map();
     app.set_tool(Tool::Sector);
@@ -2433,9 +2425,6 @@ fn paste_sector_into_enclosure_is_one_undo_step() {
 
 #[test]
 fn selected_surface_height_nudges_follow_pick_shift_and_undo() {
-    use crate::app::{preferences::EditorPreferences, session::EditorSession};
-    use crate::tabs::map_editor::{MapCommand, MapPresentation};
-
     for (dy, world, mode, ceiling) in [
         (0., [128., 128., 0.], SelectMode::Sector, false),
         (450., [128., 128., 128.], SelectMode::Sector, true),
@@ -2461,16 +2450,17 @@ fn selected_surface_height_nudges_follow_pick_shift_and_undo() {
         };
         app.grid = 8;
         app.snap = true;
-        let mut session = EditorSession::new(app, None, EditorPreferences::default());
-        let effect = MapPresentation::default().command(
+        let mut session = Session::new(None, EditorPreferences::default());
+        let mut map = MapTab::new(app);
+        map.update(
             &mut session,
-            MapCommand::HeightStep {
+            &CanvasColors::PRINT,
+            map_editor::Message::Key(MapCommand::HeightStep {
                 raise: true,
                 opposite: false,
-            },
+            }),
         );
-        assert_eq!(effect.damage, Damage::Edited);
-        let app = &mut session.map_editor;
+        let app = &mut map.editor;
         assert_eq!(heights(app), if ceiling { [0, 136] } else { [8, 128] });
         assert_eq!(app.nudge_selected_height(false, true), Damage::Edited);
         let expected = if ceiling { [-8, 136] } else { [8, 120] };

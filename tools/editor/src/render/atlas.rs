@@ -10,7 +10,6 @@ use crate::assets::{
 };
 use crate::render::frame::SpriteSlot;
 use crate::render::sprites::{SpriteRgba, ThingSpriteCache};
-use crate::render::wgpu::{AtlasData, WallRect};
 use crate::render::{FNV_OFFSET, fnv_fold};
 
 /// [`assets::FLAT_SIDE`] in the atlas's u32 texel arithmetic.
@@ -25,6 +24,32 @@ const SPRITE_PAD: u32 = 1;
 const WALL_PAD: u32 = 1;
 /// Maximum wall atlas dimension; textures wider than this are skipped.
 const WALL_ATLAS_MAX: u32 = 4096;
+
+/// Atlas rect for a wall texture: origin in the wall atlas + intrinsic size (for texel-space mod-tiling).
+#[derive(Clone, Copy, Default)]
+pub struct WallRect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// RGBA flat + wall + sprite atlases, rebuilt when map/assets change.
+#[derive(Default)]
+pub struct AtlasData {
+    /// RGBA flat atlas: `flat_atlas_w`×`flat_atlas_h`, 4 bytes per texel.
+    pub flat_rgba: Vec<u8>,
+    pub flat_atlas_w: u32,
+    pub flat_atlas_h: u32,
+    /// RGBA wall atlas: `wall_atlas_w`×`wall_atlas_h`, 4 bytes per texel; alpha 0 = transparent texel (masked mid-textures).
+    pub wall_rgba: Vec<u8>,
+    pub wall_atlas_w: u32,
+    pub wall_atlas_h: u32,
+    /// RGBA sprite atlas: `sprite_w`×`sprite_h`.
+    pub sprite_rgba: Vec<u8>,
+    pub sprite_w: u32,
+    pub sprite_h: u32,
+}
 
 /// Atlas origin lookup maps. `*_tile` maps rebuilt per sector edit; rest rebuilt when used-name set changes.
 #[derive(Default)]
@@ -41,12 +66,11 @@ pub struct AtlasMaps {
     pub sprite_slots: HashMap<i32, SpriteSlot>,
 }
 
-/// Build all atlases + lookup maps. `generation` is bumped by the caller on change.
+/// Build all atlases + lookup maps.
 pub fn build(
     assets: &EditorAssets,
     map: &EditorMap,
     sprites: &ThingSpriteCache,
-    generation: u64,
 ) -> (AtlasData, AtlasMaps) {
     let (flat_rgba, flat_w, flat_h, flat_name_tile) = pack_flat_atlas(assets, map);
     let (wall_rgba, wall_atlas_w, wall_atlas_h, wall_rects) = pack_wall_atlas(assets, map);
@@ -62,7 +86,6 @@ pub fn build(
         sprite_rgba,
         sprite_w,
         sprite_h,
-        generation,
     };
     let mut maps = AtlasMaps {
         sector_tile: HashMap::new(),
@@ -422,7 +445,7 @@ mod tests {
         let names = collect_wall_names(&assets, &map);
         assets.ensure_composed(&names, &wad);
         let sprites = ThingSpriteCache::default();
-        let (data, maps) = build(&assets, &map, &sprites, 1);
+        let (data, maps) = build(&assets, &map, &sprites);
 
         assert_eq!(data.flat_atlas_h, FLAT_SIDE);
         assert_eq!(data.flat_atlas_w % FLAT_SIDE, 0);
@@ -463,7 +486,7 @@ mod tests {
         let names = collect_wall_names(&assets, &map);
         assets.ensure_composed(&names, &wad);
         let sprites = ThingSpriteCache::default();
-        let (data, maps) = build(&assets, &map, &sprites, 1);
+        let (data, maps) = build(&assets, &map, &sprites);
 
         assert!(!maps.wall_rects.is_empty(), "E1M1 has wall textures");
         assert!(data.wall_atlas_w > 0 && data.wall_atlas_h > 0);
@@ -509,8 +532,8 @@ mod tests {
         let mut assets = EditorAssets::load(&[test_utils::doom1_wad_path()], &wad, None);
         assets.set_map_wad("doom1.wad");
         let sprites = ThingSpriteCache::default();
-        let (_, mut scoped) = build(&assets, &map, &sprites, 1);
-        let (_, mut full) = build(&assets, &map, &sprites, 1);
+        let (_, mut scoped) = build(&assets, &map, &sprites);
+        let (_, mut full) = build(&assets, &map, &sprites);
 
         let sk = map.sectors.keys().next().expect("has sectors");
         let first_flat = map.sectors[sk].floor_flat;

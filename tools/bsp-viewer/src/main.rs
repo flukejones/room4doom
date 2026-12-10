@@ -4,10 +4,11 @@ mod viewer;
 use argh::FromArgs;
 use level::LevelData;
 use level::special_encode::encode_sector;
-use log::info;
+use log::{error, info};
 use math::FixedT;
 use serde::Serialize;
 use std::path::PathBuf;
+use std::process::exit;
 use wad::WadData;
 
 /// BSP geometry inspection tool
@@ -459,7 +460,10 @@ fn cmd_view(args: &Args) {
     let renderer3d = viewer::Renderer3D::new(&wad, viewer::Render3DMode::Textured, 1280, 760);
     let spawn = player_spawn_camera(&mut level_data);
     let app = viewer::MapViewerApp::new(data, Some(level_data), Some(renderer3d), spawn);
-    ui::run(app);
+    if let Err(failure) = ui::run(app) {
+        error!("Viewer failed: {failure}");
+        exit(1);
+    }
 }
 
 /// Camera at the player-1 start (thing kind 1), at eye height above its floor.

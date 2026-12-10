@@ -8,8 +8,10 @@ use editor_core::{
     Vertex,
 };
 
+use crate::render::atlas::WallRect;
+use crate::render::paged::PagedVec;
+use crate::render::spans::{SpanRecord, SpanTable};
 use crate::render::triangulate::SectorTris;
-use crate::render::wgpu::WallRect;
 
 pub const SURFACE_FLOOR: u32 = 0;
 pub const SURFACE_CEIL: u32 = 1;
@@ -29,9 +31,6 @@ pub const SOURCE_NONE: u32 = u32::MAX;
 /// `Vert3D.vert` for a corner with no map vertex.
 pub const NO_VERT: u32 = u32::MAX;
 
-/// Span slack divisor: a span's capacity is `len + len/SPAN_SLACK_DIV` rounded to a triangle boundary.
-const SPAN_SLACK_DIV: u32 = 4;
-
 /// One 3D world-space vertex for the sector preview mesh. `atlas_rect` = `[x,y,w,h]` in atlas texels (wall atlas), zero for floors/ceilings (flat atlas via `sector`); `sector` = sector arena slot (GPU storage index), `source` = line arena slot for walls ([`SOURCE_NONE`] for floors/ceils), `vert` = vertex arena slot (picking provenance); `shade` = fake-contrast factor (1.0 for floors/ceils).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -46,148 +45,34 @@ pub struct Vert3D {
     pub vert: u32,
 }
 
-/// A zero-area vertex; three of them form an invisible, unpickable triangle.
-fn tombstone_vert() -> Vert3D {
-    Vert3D {
-        pos: [0.0; 3],
-        uv: [0.0; 2],
-        atlas_rect: [0.0; 4],
-        sector: 0,
-        surface: SURFACE_FLOOR,
-        source: SOURCE_NONE,
-        shade: 1.0,
-        vert: NO_VERT,
-    }
+/// Key of one surface span: a sector's floor/ceiling fill or a line's walls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SurfaceKey {
+    Sector(SectorKey),
+    Line(LineKey),
 }
 
-/// One surface3d span: `offset`/`cap` in vertices into the mesh; `len` live, the rest padding.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct Span {
-    pub offset: u32,
-    pub len: u32,
-    pub cap: u32,
-}
+impl SpanRecord for Vert3D {
+    const STRIDE: u32 = 3;
 
-/// A CPU-mesh region rewritten by a span update; the GPU buffer patches the same vertex range.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SpanPatch {
-    pub offset: u32,
-    pub count: u32,
-}
-
-/// Span table over the surface3d mesh: sector fills + line walls; `used` = mesh length in vertices.
-#[derive(Debug, Default, Clone)]
-pub struct SurfaceSlots {
-    pub sector: HashMap<SectorKey, Span>,
-    pub line: HashMap<LineKey, Span>,
-    pub used: u32,
-}
-
-impl SurfaceSlots {
-    /// Rewrite one sector's floor/ceil span; relocates to the tail on overflow.
-    pub fn update_sector(
-        &mut self,
-        mesh: &mut Vec<Vert3D>,
-        key: SectorKey,
-        verts: Vec<Vert3D>,
-        patches: &mut Vec<SpanPatch>,
-    ) {
-        let span = self.sector.entry(key).or_default();
-        update_span(span, &mut self.used, mesh, verts, patches);
-    }
-
-    /// Rewrite one line's wall span; relocates to the tail on overflow.
-    pub fn update_line(
-        &mut self,
-        mesh: &mut Vec<Vert3D>,
-        key: LineKey,
-        verts: Vec<Vert3D>,
-        patches: &mut Vec<SpanPatch>,
-    ) {
-        let span = self.line.entry(key).or_default();
-        update_span(span, &mut self.used, mesh, verts, patches);
-    }
-
-    /// Tombstone and forget a removed sector's span.
-    pub fn free_sector(
-        &mut self,
-        mesh: &mut [Vert3D],
-        key: SectorKey,
-        patches: &mut Vec<SpanPatch>,
-    ) {
-        if let Some(span) = self.sector.remove(&key) {
-            tombstone_span(&span, mesh, patches);
+    /// A zero-area vertex; three of them form an invisible, unpickable triangle.
+    fn tombstone() -> Self {
+        Self {
+            pos: [0.0; 3],
+            uv: [0.0; 2],
+            atlas_rect: [0.0; 4],
+            sector: 0,
+            surface: SURFACE_FLOOR,
+            source: SOURCE_NONE,
+            shade: 1.0,
+            vert: NO_VERT,
         }
     }
 
-    /// Tombstone and forget a removed line's span.
-    pub fn free_line(&mut self, mesh: &mut [Vert3D], key: LineKey, patches: &mut Vec<SpanPatch>) {
-        if let Some(span) = self.line.remove(&key) {
-            tombstone_span(&span, mesh, patches);
-        }
+    /// Repeats the last corner: a zero-area triangle in place.
+    fn pad(last: &Self) -> Self {
+        *last
     }
-}
-
-/// Write `verts` into `span` padded to cap; overflow relocates to the tail and tombstones the old region.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "map and viewport coordinates deliberately use float precision; GPU and image records retain their packed widths"
-)]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "consume temporary rebuilt geometry so its allocation is released after updating the cached span"
-)]
-fn update_span(
-    span: &mut Span,
-    used: &mut u32,
-    mesh: &mut Vec<Vert3D>,
-    verts: Vec<Vert3D>,
-    patches: &mut Vec<SpanPatch>,
-) {
-    let len = verts.len() as u32;
-    if len > span.cap {
-        tombstone_span(span, mesh, patches);
-        *span = Span {
-            offset: *used,
-            len,
-            cap: span_cap(len),
-        };
-        *used += span.cap;
-        mesh.resize(*used as usize, tombstone_vert());
-    } else {
-        span.len = len;
-    }
-    let at = span.offset as usize;
-    mesh[at..at + len as usize].copy_from_slice(&verts);
-    let pad = verts.last().copied().unwrap_or_else(tombstone_vert);
-    mesh[at + len as usize..at + span.cap as usize].fill(pad);
-    if span.cap > 0 {
-        patches.push(SpanPatch {
-            offset: span.offset,
-            count: span.cap,
-        });
-    }
-}
-
-/// Overwrite a span's whole region with zero-area vertices.
-fn tombstone_span(span: &Span, mesh: &mut [Vert3D], patches: &mut Vec<SpanPatch>) {
-    if span.cap == 0 {
-        return;
-    }
-    let at = span.offset as usize;
-    mesh[at..at + span.cap as usize].fill(tombstone_vert());
-    patches.push(SpanPatch {
-        offset: span.offset,
-        count: span.cap,
-    });
-}
-
-/// Capacity for a span of `len` vertices: slack for value edits, triangle-aligned.
-fn span_cap(len: u32) -> u32 {
-    if len == 0 {
-        return 0;
-    }
-    (len + len / SPAN_SLACK_DIV).next_multiple_of(3)
 }
 
 /// Full mesh build (map load only): every sector fill + every line wall, spans allocated in slot order.
@@ -195,25 +80,16 @@ pub fn build_surface(
     map: &EditorMap,
     tris: &SectorTris,
     wall_rects: &HashMap<Name8, WallRect>,
-) -> (Vec<Vert3D>, SurfaceSlots) {
-    let mut mesh = Vec::new();
-    let mut slots = SurfaceSlots::default();
-    let mut patches = Vec::new();
+) -> (PagedVec<Vert3D>, SpanTable<SurfaceKey>) {
+    let mut mesh = PagedVec::new();
+    let mut slots = SpanTable::default();
     for key in map.sectors.keys() {
-        slots.update_sector(
-            &mut mesh,
-            key,
-            sector_surface_verts(map, tris, key),
-            &mut patches,
-        );
+        let verts = sector_surface_verts(map, tris, key);
+        slots.update(&mut mesh, SurfaceKey::Sector(key), verts);
     }
     for key in map.lines.keys() {
-        slots.update_line(
-            &mut mesh,
-            key,
-            line_wall_verts(map, key, wall_rects),
-            &mut patches,
-        );
+        let verts = line_wall_verts(map, key, wall_rects);
+        slots.update(&mut mesh, SurfaceKey::Line(key), verts);
     }
     (mesh, slots)
 }
@@ -540,15 +416,17 @@ fn emit_quad(
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::Arc;
 
     use editor_core::{ArenaKey as _, Name8};
 
+    use crate::render::atlas::WallRect;
     use crate::render::frame3d::{
         SURFACE_CEIL, SURFACE_FLOOR, SURFACE_WALL_LOWER, SURFACE_WALL_MASKED, SURFACE_WALL_MID,
-        SURFACE_WALL_UPPER, Vert3D, build_surface, wall_shade,
+        SURFACE_WALL_UPPER, SurfaceKey, Vert3D, build_surface, sector_surface_verts, wall_shade,
     };
+    use crate::render::spans::{SpanRecord as _, SpanTable};
     use crate::render::triangulate::build_sector_tris;
-    use crate::render::wgpu::WallRect;
 
     fn make_wall_rects(map: &editor_core::EditorMap) -> HashMap<Name8, WallRect> {
         let mut rects = HashMap::new();
@@ -593,7 +471,11 @@ mod tests {
         wall_rects: &HashMap<Name8, WallRect>,
     ) -> Vec<Vert3D> {
         let tris = build_sector_tris(map);
-        build_surface(map, &tris, wall_rects).0
+        build_surface(map, &tris, wall_rects)
+            .0
+            .iter()
+            .copied()
+            .collect()
     }
 
     /// A triangle of three live (non-padding) vertices.
@@ -871,14 +753,13 @@ mod tests {
         );
     }
 
-    /// A value edit that fits its span patches in place; an outgrown span relocates to the tail.
+    /// A value edit that fits its span replaces only the pages under it; an outgrown span relocates to the tail.
     #[test]
     #[expect(
         clippy::cast_possible_truncation,
         reason = "map and viewport coordinates deliberately use float precision; GPU and image records retain their packed widths"
     )]
     fn span_update_patches_in_place_and_relocates_on_overflow() {
-        use super::{SpanPatch, sector_surface_verts};
         let mut map = load_e1m1();
         let wall_rects = make_wall_rects(&map);
         let tris = build_sector_tris(&map);
@@ -891,27 +772,37 @@ mod tests {
             .keys()
             .find(|&k| !tris.tris(k).is_empty())
             .expect("a filled sector");
+        let span_key = SurfaceKey::Sector(key);
+        let span_of = |slots: &SpanTable<SurfaceKey>| slots.span(span_key).expect("sector span");
         map.sectors[key].floor_height += 8;
-        let span_before = slots.sector[&key];
-        let mut patches: Vec<SpanPatch> = Vec::new();
-        let verts = sector_surface_verts(&map, &tris, key);
-        slots.update_sector(&mut mesh, key, verts, &mut patches);
-        assert_eq!(
-            slots.sector[&key].offset, span_before.offset,
-            "no relocation"
-        );
+        let span_before = span_of(&slots);
+        let before = mesh.clone();
+        slots.update(&mut mesh, span_key, sector_surface_verts(&map, &tris, key));
+        assert_eq!(span_of(&slots).offset, span_before.offset, "no relocation");
         assert_eq!(slots.used, used_before, "tail untouched");
-        assert_eq!(patches.len(), 1, "one in-place patch");
+        for (i, (page, old)) in mesh.pages().iter().zip(before.pages()).enumerate() {
+            assert_eq!(
+                !Arc::ptr_eq(page, old),
+                span_before.pages().contains(&i),
+                "page {i} is replaced exactly when the span covers it"
+            );
+        }
 
-        // Overflow: force more verts than capacity → tail relocation + tombstone patch.
-        let big = vec![super::tombstone_vert(); (span_before.cap + 3) as usize];
-        patches.clear();
-        slots.update_sector(&mut mesh, key, big, &mut patches);
-        let moved = slots.sector[&key];
+        // Overflow: force more verts than capacity → tail relocation + tombstoned old region.
+        let before = mesh.clone();
+        let big = vec![Vert3D::tombstone(); (span_before.cap + 3) as usize];
+        slots.update(&mut mesh, span_key, big);
+        let moved = span_of(&slots);
         assert_eq!(moved.offset, used_before, "relocated to the old tail");
         assert!(slots.used > used_before, "tail advanced");
         assert_eq!(mesh.len() as u32, slots.used, "mesh grew with the tail");
-        assert_eq!(patches.len(), 2, "tombstone + new-span patches");
+        for (i, old) in before.pages().iter().enumerate() {
+            assert_eq!(
+                !Arc::ptr_eq(&mesh.pages()[i], old),
+                span_before.pages().contains(&i) || moved.pages().contains(&i),
+                "page {i} is replaced exactly when the old or new span covers it"
+            );
+        }
     }
 
     #[test]

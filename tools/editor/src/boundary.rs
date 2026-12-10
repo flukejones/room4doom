@@ -1,4 +1,4 @@
-//! Domain types that cross the GPUI boundary, with `From` conversions to native presentation values.
+//! Domain types that cross the presentation boundary, with `From` conversions to presentation values.
 
 use editor_core::ThingFlags;
 
@@ -156,50 +156,6 @@ impl From<ui_model::SkillFilter> for SkillFilter {
             ui_model::SkillFilter::Easy => Self::Easy,
             ui_model::SkillFilter::Normal => Self::Normal,
             ui_model::SkillFilter::Hard => Self::Hard,
-        }
-    }
-}
-
-impl From<TexSlot> for ui_model::TexSlot {
-    fn from(s: TexSlot) -> Self {
-        match s {
-            TexSlot::FrontTop => Self::FrontTop,
-            TexSlot::FrontMid => Self::FrontMid,
-            TexSlot::FrontBottom => Self::FrontBottom,
-            TexSlot::BackTop => Self::BackTop,
-            TexSlot::BackMid => Self::BackMid,
-            TexSlot::BackBottom => Self::BackBottom,
-        }
-    }
-}
-
-impl From<ui_model::TexSlot> for TexSlot {
-    fn from(s: ui_model::TexSlot) -> Self {
-        match s {
-            ui_model::TexSlot::FrontTop => Self::FrontTop,
-            ui_model::TexSlot::FrontMid => Self::FrontMid,
-            ui_model::TexSlot::FrontBottom => Self::FrontBottom,
-            ui_model::TexSlot::BackTop => Self::BackTop,
-            ui_model::TexSlot::BackMid => Self::BackMid,
-            ui_model::TexSlot::BackBottom => Self::BackBottom,
-        }
-    }
-}
-
-impl From<FlatSlot> for ui_model::FlatSlot {
-    fn from(s: FlatSlot) -> Self {
-        match s {
-            FlatSlot::Floor => Self::Floor,
-            FlatSlot::Ceil => Self::Ceil,
-        }
-    }
-}
-
-impl From<ui_model::FlatSlot> for FlatSlot {
-    fn from(s: ui_model::FlatSlot) -> Self {
-        match s {
-            ui_model::FlatSlot::Floor => Self::Floor,
-            ui_model::FlatSlot::Ceil => Self::Ceil,
         }
     }
 }

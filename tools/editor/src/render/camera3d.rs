@@ -32,7 +32,7 @@ pub enum Projection {
 }
 
 /// Eye + orthonormal basis (`right`/`up`/`fwd`). Up-locked; never rolls.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
     eye: [f32; 3],
     right: [f32; 3],

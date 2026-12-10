@@ -1,22 +1,22 @@
 //! BSP build animation overlay: replays recorded [`rbsp::BuildEvent`]s as world-space GPU instances on the shared overlay layer.
 
 use rbsp::BuildEvent;
+use ui_common::appearance::CanvasColors;
 
-use crate::EditorSession;
 use crate::app::preferences::BspAnimPref;
+use crate::render::cache::MapRender;
 use crate::render::frame::{push_line, push_marker, rgba_f32};
-use crate::render::style::Color;
-use crate::render::wgpu::{LineInst, MarkerInst};
+use crate::render::scene::{LineInst, MarkerInst};
 
 /// User-tunable partition delay range (ms).
 pub const MIN_INTERVAL_MS: u64 = 1;
 pub const MAX_INTERVAL_MS: u64 = 1000;
 pub const DEFAULT_INTERVAL_MS: u64 = 100;
-const ANIM_SEG_LEFT: Color = [0x20, 0xb0, 0x30, 0xff];
-const ANIM_SEG_RIGHT: Color = [0xe0, 0x70, 0x10, 0xff];
-const ANIM_AABB_LEFT: Color = [0xd0, 0x20, 0xc0, 0xff];
-const ANIM_AABB_RIGHT: Color = [0xe0, 0x20, 0x20, 0xff];
-const ANIM_SUBSECTOR: Color = [0x10, 0xa0, 0xd0, 0xc0];
+const ANIM_SEG_LEFT: [u8; 4] = [0x20, 0xb0, 0x30, 0xff];
+const ANIM_SEG_RIGHT: [u8; 4] = [0xe0, 0x70, 0x10, 0xff];
+const ANIM_AABB_LEFT: [u8; 4] = [0xd0, 0x20, 0xc0, 0xff];
+const ANIM_AABB_RIGHT: [u8; 4] = [0xe0, 0x20, 0x20, 0xff];
+const ANIM_SUBSECTOR: [u8; 4] = [0x10, 0xa0, 0xd0, 0xc0];
 const ANIM_SEG_VERTEX_PX: f32 = 5.0;
 const ANIM_AABB_HALO_THICKNESS: f32 = 4.0;
 const ANIM_AABB_CORE_THICKNESS: f32 = 2.0;
@@ -25,6 +25,8 @@ const ANIM_AABB_PAD_WORLD: f32 = 4.0;
 const ANIM_PARTITION_THICKNESS: f32 = 3.0;
 const ANIM_SEG_THICKNESS: f32 = 3.0;
 const ANIM_SUBSECTOR_THICKNESS: f32 = 1.0;
+/// Brightness cycle for consecutive same-side segs.
+const ANIM_SEG_SHADES: [f32; 4] = [1.0, 0.78, 0.6, 0.88];
 
 pub struct BspAnim {
     events: Vec<BuildEvent>,
@@ -38,14 +40,16 @@ pub struct BspAnim {
     /// Persisted geometry (current step's segs are transient, not stored here).
     divlines: Vec<([f32; 2], [f32; 2])>,
     subsectors: Vec<Vec<[f32; 2]>>,
-    seg_verts: Vec<([f32; 2], Color)>,
-    divline: Color,
-    aabb_halo: Color,
+    seg_verts: Vec<([f32; 2], [u8; 4])>,
+    divline: [u8; 4],
+    aabb_halo: [u8; 4],
 }
 
 /// Begin (or replace) build animation replay.
-pub fn start(
-    state: &mut EditorSession,
+pub(crate) fn start(
+    anim: &mut Option<BspAnim>,
+    render: &mut MapRender,
+    colours: &CanvasColors,
     pixel_ratio: f32,
     events: Vec<BuildEvent>,
     mode: BspAnimPref,
@@ -76,40 +80,31 @@ pub fn start(
         })
         .sum();
 
-    {
-        let style = &state.map_editor.style;
-        let aabb_halo = if luminance(style.back) < 0.5 {
-            [0x00, 0x00, 0x00, 0xd0]
-        } else {
-            [0xff, 0xff, 0xff, 0xd0]
-        };
-        let divline = with_alpha(style.two_sided, 0xb0);
-        state.bsp_anim = Some(BspAnim {
-            events,
-            next: 0,
-            instant,
-            keep_all,
-            pixel_ratio,
-            world_span,
-            divlines: Vec::with_capacity(partition_count),
-            subsectors: Vec::with_capacity(subsector_count),
-            seg_verts: Vec::with_capacity(seg_vert_count),
-            divline,
-            aabb_halo,
-        });
-    }
+    let aabb_halo = if luminance(colours.back) < 0.5 {
+        [0x00, 0x00, 0x00, 0xd0]
+    } else {
+        [0xff, 0xff, 0xff, 0xd0]
+    };
+    *anim = Some(BspAnim {
+        events,
+        next: 0,
+        instant,
+        keep_all,
+        pixel_ratio,
+        world_span,
+        divlines: Vec::with_capacity(partition_count),
+        subsectors: Vec::with_capacity(subsector_count),
+        seg_verts: Vec::with_capacity(seg_vert_count),
+        divline: with_alpha(colours.two_sided, 0xb0),
+        aabb_halo,
+    });
 
-    advance(state);
+    advance(anim, render);
 }
 
 /// Advance overlay by one partition step. Returns `true` when finished.
-pub(crate) fn advance(state: &mut EditorSession) -> bool {
-    let EditorSession {
-        bsp_anim,
-        wgpu,
-        ..
-    } = state;
-    let Some(anim) = bsp_anim.as_mut() else {
+pub(crate) fn advance(anim: &mut Option<BspAnim>, render: &mut MapRender) -> bool {
+    let Some(anim) = anim.as_mut() else {
         return true;
     };
     let end = if anim.instant {
@@ -134,8 +129,8 @@ pub(crate) fn advance(state: &mut EditorSession) -> bool {
             _ => 0,
         })
         .sum();
-    let mut step_segs: Vec<([f32; 2], [f32; 2], Color)> = Vec::with_capacity(step_seg_count);
-    let mut step_boxes: Vec<([f32; 2], [f32; 2], Color)> = Vec::new();
+    let mut step_segs: Vec<([f32; 2], [f32; 2], [u8; 4])> = Vec::with_capacity(step_seg_count);
+    let mut step_boxes: Vec<([f32; 2], [f32; 2], [u8; 4])> = Vec::new();
     for ev in step {
         match ev {
             BuildEvent::PartitionChosen {
@@ -177,7 +172,7 @@ pub(crate) fn advance(state: &mut EditorSession) -> bool {
     let mut markers = Vec::new();
     draw_kept(anim, &mut lines, &mut markers);
     draw_step_segs(anim, &mut lines, &step_segs, &step_boxes);
-    wgpu.set_overlay(&lines, &markers);
+    render.set_overlay(lines, markers);
     anim.next >= anim.events.len()
 }
 
@@ -207,8 +202,8 @@ fn draw_kept(anim: &BspAnim, lines: &mut Vec<LineInst>, markers: &mut Vec<Marker
 fn draw_step_segs(
     anim: &BspAnim,
     lines: &mut Vec<LineInst>,
-    segs: &[([f32; 2], [f32; 2], Color)],
-    boxes: &[([f32; 2], [f32; 2], Color)],
+    segs: &[([f32; 2], [f32; 2], [u8; 4])],
+    boxes: &[([f32; 2], [f32; 2], [u8; 4])],
 ) {
     let pr = anim.pixel_ratio;
     let halo = rgba_f32(anim.aabb_halo);
@@ -296,24 +291,24 @@ fn events_world_span(events: &[BuildEvent]) -> f32 {
     clippy::cast_possible_truncation,
     reason = "map and viewport coordinates deliberately use float precision; GPU and image records retain their packed widths"
 )]
-fn shade(base: Color, index: usize) -> Color {
-    const FACTORS: [f32; 4] = [1.0, 0.78, 0.6, 0.88];
-    let f = FACTORS[index % FACTORS.len()];
+fn shade(base: [u8; 4], index: usize) -> [u8; 4] {
+    let f = ANIM_SEG_SHADES[index % ANIM_SEG_SHADES.len()];
     let s = |c: u8| (c as f32 * f).round().clamp(0.0, 255.0) as u8;
     [s(base[0]), s(base[1]), s(base[2]), base[3]]
 }
 
-fn luminance(c: Color) -> f32 {
+fn luminance(c: [u8; 4]) -> f32 {
     (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) / 255.0
 }
 
-fn with_alpha(c: Color, alpha: u8) -> Color {
+fn with_alpha(c: [u8; 4], alpha: u8) -> [u8; 4] {
     [c[0], c[1], c[2], alpha]
 }
 
-pub fn clear(state: &mut EditorSession) {
-    if state.bsp_anim.take().is_some() {
-        state.wgpu.set_overlay(&[], &[]);
+/// End replay and drop its overlay.
+pub(crate) fn clear(anim: &mut Option<BspAnim>, render: &mut MapRender) {
+    if anim.take().is_some() {
+        render.set_overlay(Vec::new(), Vec::new());
     }
 }
 

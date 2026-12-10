@@ -236,9 +236,9 @@ fn e1m1_generated_blockmap_coverage() {
 
     let num_lines = map.linedefs.len();
     let mut line_found = vec![false; num_lines];
-    for i in 0..gen_bm.block_offsets.len() - 1 {
-        for j in gen_bm.block_offsets[i]..gen_bm.block_offsets[i + 1] {
-            let ld_num = gen_bm.block_lines[j].num;
+    for block in gen_bm.block_offsets.windows(2) {
+        for line in &gen_bm.block_lines[block[0]..block[1]] {
+            let ld_num = line.num;
             if ld_num < num_lines {
                 line_found[ld_num] = true;
             }

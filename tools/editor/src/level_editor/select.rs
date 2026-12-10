@@ -260,7 +260,7 @@ impl LevelEditorState {
             return Damage::None;
         }
         self.selection.clear();
-        self.dirty = true;
+        self.undo.mark_dirty();
         Damage::Edited
     }
 }

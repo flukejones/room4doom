@@ -140,10 +140,13 @@ impl Scene {
         }
     }
 
-    pub(crate) fn frame(&self) -> Vec<u8> {
+    pub(crate) fn rgba(&self) -> Vec<u8> {
         self.frame
             .iter()
-            .flat_map(|pixel| pixel.to_le_bytes())
+            .flat_map(|pixel| {
+                let [a, r, g, b] = pixel.to_be_bytes();
+                [r, g, b, a]
+            })
             .collect()
     }
 
@@ -635,12 +638,12 @@ fn recycle_slices(mut slices: Vec<VoxelSliceRef<'_>>) -> Vec<VoxelSliceRef<'stat
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use pic_data::voxel::slices;
     use pic_data::{ByteOrder, PALETTE_LEN, WadPalette};
 
-    #[test]
-    fn paused_frames_and_recycled_scratch_preserve_pixels() {
+    pub(crate) fn test_scene() -> Scene {
         let model = VoxelModel {
             xsiz: 4,
             ysiz: 4,
@@ -651,16 +654,29 @@ mod tests {
             grid: vec![1; 64],
             palette: None,
         };
-        let slices = pic_data::voxel::slices::generate(&model);
+        let slices = slices::generate(&model);
         let pal = PalLit::new(
             &[WadPalette([0xFFCC8844; 256]); PALETTE_LEN],
             ByteOrder::Argb,
         );
-        let mut scene = Scene::new(model, slices, &[(204, 136, 68); 256], pal, true);
+        Scene::new(model, slices, &[(204, 136, 68); 256], pal, true)
+    }
+
+    #[test]
+    fn paused_frames_and_recycled_scratch_preserve_pixels() {
+        let mut scene = test_scene();
         scene.key("pause-rotate");
         scene.render();
         assert!(!scene.needs_frame());
         assert!(scene.frame.contains(&0xFFCC8844));
+        assert!(
+            scene
+                .rgba()
+                .as_chunks::<4>()
+                .0
+                .contains(&[0xCC, 0x88, 0x44, 0xFF]),
+            "0xAARRGGBB pixels come out as RGBA bytes"
+        );
         let first = scene.frame.clone();
         let allocation = scene.slice_scratch.as_ptr();
         assert!(scene.slice_scratch.capacity() > 0);

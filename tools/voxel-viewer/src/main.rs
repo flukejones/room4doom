@@ -5,6 +5,7 @@ mod ui;
 use pic_data::voxel::kvx::VoxelModel;
 use pic_data::voxel::slices::{self, VoxelColumn};
 use pic_data::{ByteOrder, PALETTE_LEN, PalLit, WadPalette};
+use std::process::exit;
 
 #[expect(
     clippy::cast_possible_truncation,
@@ -22,18 +23,18 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 2 {
         log::error!("Usage: voxel-viewer <kvx-file> [--slices] [--no-vsync] [palette.lmp]");
-        std::process::exit(1);
+        exit(1);
     }
 
     let use_slices = args.iter().any(|a| a == "--slices");
     let no_vsync = args.iter().any(|a| a == "--no-vsync");
     let kvx_data = std::fs::read(&args[1]).unwrap_or_else(|e| {
         log::error!("Failed to read {}: {}", args[1], e);
-        std::process::exit(1);
+        exit(1);
     });
     let mut model = VoxelModel::load(&kvx_data).unwrap_or_else(|e| {
         log::error!("Failed to parse KVX: {e}");
-        std::process::exit(1);
+        exit(1);
     });
 
     // Resolve palette: external Doom palette remaps grid indices,
@@ -113,8 +114,11 @@ fn main() {
     let pal_lit: PalLit<u32> =
         PalLit::new(&[WadPalette(palette_u32); PALETTE_LEN], ByteOrder::Argb);
 
-    ui::run(
+    if let Err(e) = ui::run(
         renderer::Scene::new(model, slices, &palette, pal_lit, use_slices),
         no_vsync,
-    );
+    ) {
+        log::error!("Viewer failed: {e}");
+        exit(1);
+    }
 }

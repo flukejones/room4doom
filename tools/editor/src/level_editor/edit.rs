@@ -31,7 +31,7 @@ impl LevelEditorState {
             return Damage::None;
         };
         self.undo.record(EditAction::PlaceThing, map);
-        self.dirty = true;
+        self.undo.mark_dirty();
         let z = thing_floor_z(map, p);
         let key = map.things.insert(Thing {
             x: p[0] as i32,
@@ -45,7 +45,7 @@ impl LevelEditorState {
         Damage::Edited
     }
 
-    /// Write `new` over a line; no undo record (sessions snapshot once).
+    /// Write `new` over a line with no undo record; a live editor's `begin_run` first makes the write part of its run.
     pub fn set_line(&mut self, key: LineKey, new: LineDef) -> Damage {
         let Some(old) = self.map.as_ref().and_then(|m| m.lines.get(key)) else {
             return Damage::None;
@@ -54,7 +54,7 @@ impl LevelEditorState {
             return Damage::None;
         }
         let map = self.map.as_mut().expect("checked above");
-        self.dirty = true;
+        self.undo.mark_dirty();
         if let Some(slot) = map.lines.get_mut(key) {
             slot.overwrite_fields(new);
         }
@@ -70,7 +70,7 @@ impl LevelEditorState {
         self.undo.record(EditAction::SplitLines, map);
         let tol = ON_SEGMENT_TOL_PX / self.camera.zoom_level();
         split_lines_at_intersections(map, &lines, tol);
-        self.dirty = true;
+        self.undo.mark_dirty();
         Damage::Edited
     }
 
@@ -95,7 +95,7 @@ impl LevelEditorState {
         let map = self.map.as_mut().expect("checked above");
         self.undo.record(EditAction::SplitLines, map);
         split_line_at(map, key, point);
-        self.dirty = true;
+        self.undo.mark_dirty();
         Damage::Edited
     }
 
@@ -117,7 +117,7 @@ impl LevelEditorState {
         self.undo.record(EditAction::SplitLines, map);
         if merge_collinear_lines(map, lines[0], lines[1], MERGE_MAX_DEVIATION) {
             self.selection.clear();
-            self.dirty = true;
+            self.undo.mark_dirty();
             Damage::Edited
         } else {
             self.undo.discard_last();
@@ -161,7 +161,7 @@ impl LevelEditorState {
             return Damage::None;
         }
         self.selection.clear();
-        self.dirty = true;
+        self.undo.mark_dirty();
         Damage::Edited
     }
 
@@ -191,7 +191,7 @@ impl LevelEditorState {
         for k in new {
             self.selection.push(SelItem::Line(k));
         }
-        self.dirty = true;
+        self.undo.mark_dirty();
         Damage::Edited
     }
 
@@ -207,7 +207,7 @@ impl LevelEditorState {
             return Damage::None;
         };
         self.selection.replace(SelItem::Line(cut));
-        self.dirty = true;
+        self.undo.mark_dirty();
         Damage::Edited
     }
 
@@ -254,7 +254,7 @@ impl LevelEditorState {
         let map = self.map.as_mut().expect("checked above");
         self.undo.record(EditAction::MoveSelection, map);
         move_vertices(map, &moves, &[], tol, default_sector());
-        self.dirty = true;
+        self.undo.mark_dirty();
         Damage::Edited
     }
 
@@ -269,7 +269,7 @@ impl LevelEditorState {
             return Damage::None;
         }
         self.selection.clear();
-        self.dirty = true;
+        self.undo.mark_dirty();
         Damage::Edited
     }
 
@@ -299,7 +299,7 @@ impl LevelEditorState {
         }
         let map = self.map.as_mut().expect("checked above");
         self.undo.record(EditAction::FlipLines, map);
-        self.dirty = true;
+        self.undo.mark_dirty();
         flip_lines(map, keys);
         Damage::Edited
     }
@@ -321,7 +321,7 @@ impl LevelEditorState {
         }
         let map = self.map.as_mut().expect("checked above");
         self.undo.record(EditAction::EditLine, map);
-        self.dirty = true;
+        self.undo.mark_dirty();
         for (k, new) in edits {
             if let Some(slot) = map.lines.get_mut(k) {
                 slot.overwrite_fields(new);
@@ -347,7 +347,7 @@ impl LevelEditorState {
         }
         let map = self.map.as_mut().expect("checked above");
         self.undo.record(EditAction::EditThing, map);
-        self.dirty = true;
+        self.undo.mark_dirty();
         for (k, new) in &edits {
             if let Some(slot) = map.things.get_mut(*k) {
                 *slot = *new;

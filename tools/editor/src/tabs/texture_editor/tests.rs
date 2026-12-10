@@ -1,145 +1,174 @@
-use super::*;
-use crate::level_editor::LevelEditorState;
-use gpui::{
-    AppContext as _, Focusable as _, Render, TestAppContext, div, img, prelude::*, px, size,
-};
+use editor_core::PatchPlacement;
+use iced::widget;
+use iced::widget::image::Handle;
 
-// Paint the tab-owned image without relying on the tab's render pass for cleanup.
-struct PreviewHost {
-    tab: Entity<TextureEditor>,
-    visible: bool,
-}
+use super::{EditAction, Field, Message, TextureTab};
+use crate::app::preferences::EditorPreferences;
+use crate::app::session::Session;
 
-impl Render for PreviewHost {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().children(
-            self.visible
-                .then(|| self.tab.read(cx).preview.clone())
-                .flatten()
-                .map(|image| img(image).w(px(128.)).h(px(128.))),
-        )
-    }
-}
-
-fn wad_session() -> Rc<RefCell<EditorSession>> {
-    Rc::new(RefCell::new(EditorSession::new(
-        LevelEditorState::new(),
+/// The tab on doom1.wad's first texture set, with its first texture selected.
+fn doom1_tab() -> (Session, TextureTab) {
+    let mut session = Session::new(
         Some(test_utils::doom1_wad_path()),
-        Default::default(),
-    )))
-}
-
-#[gpui::test]
-fn closing_resources_evicts_current_and_pending_previews_while_hidden(cx: &mut TestAppContext) {
-    let shared = wad_session();
-    let window = cx.open_window(size(px(256.), px(256.)), |window, cx| {
-        let tab = cx.new(|cx| TextureEditor::new(shared.clone(), cx));
-        tab.update(cx, |tab, cx| tab.refresh(window, cx));
-        PreviewHost {
-            tab,
-            visible: true,
-        }
-    });
-    let previous = window
-        .update(cx, |host, window, cx| {
-            let previous = host.tab.read(cx).preview.clone().unwrap();
-            assert!(window.has_image_atlas_entry(&previous));
-            host.tab.update(cx, |tab, cx| tab.refresh_preview(cx));
-            cx.notify();
-            previous
-        })
-        .unwrap();
-    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
-        .unwrap();
-    let current = window
-        .update(cx, |host, window, cx| {
-            let current = host.tab.read(cx).preview.clone().unwrap();
-            assert!(window.has_image_atlas_entry(&current));
-            host.visible = false;
-            {
-                let mut state = shared.borrow_mut();
-                state.iwad = None;
-                state.invalidate_wad_caches();
-            }
-            host.tab.update(cx, |tab, cx| tab.reset(window, cx));
-            cx.notify();
-            current
-        })
-        .unwrap();
-    // GPUI defers dropping a tile painted in the last frame until a frame stops painting it.
-    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
-        .unwrap();
-    window
-        .update(cx, |_, window, _| {
-            assert!(
-                !window.has_image_atlas_entry(&previous) && !window.has_image_atlas_entry(&current),
-                "closing resources must evict preview tiles even when the tab cannot render"
-            );
-        })
-        .unwrap();
-}
-
-#[gpui::test]
-fn entering_a_patch_name_adds_it_once_before_the_field_blurs(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        ui_common::init("Texture editor test", cx);
-        bind_keys(cx);
-    });
-    let shared = wad_session();
-    let window = cx.open_window(size(px(900.), px(900.)), |window, cx| {
-        let mut tab = TextureEditor::new(shared.clone(), cx);
-        tab.refresh(window, cx);
-        tab
-    });
-    let (index, name, before) = window
-        .update(cx, |tab, window, cx| {
-            let state = shared.borrow();
-            let index = tab.current.unwrap();
-            let def = &state.assets.as_ref().unwrap().textures()[index];
-            let input = &tab.inputs[&Input::NewPatch];
-            window.focus(&input.read(cx).focus_handle(cx), cx);
-            (index, def.patches[0].patch, def.patches.len())
-        })
-        .unwrap();
-    cx.simulate_input(window.into(), name.as_str());
-    cx.simulate_keystrokes(window.into(), "enter");
-    window
-        .update(cx, |tab, window, cx| tab.focus(window, cx))
-        .unwrap();
-    let (x, y) = {
-        let state = shared.borrow();
-        let def = &state.assets.as_ref().unwrap().textures()[index];
-        assert_eq!(
-            def.patches.len(),
-            before + 1,
-            "Enter must add one patch; the ensuing blur must not add another"
-        );
-        assert_eq!(def.patches.last().unwrap().patch, name);
-        (def.patches[0].origin_x, def.patches[0].origin_y)
-    };
-    window
-        .update(cx, |tab, window, cx| {
-            tab.selected_patch = Some(0);
-            tab.focus(window, cx);
-        })
-        .unwrap();
-    cx.simulate_keystrokes(window.into(), "left shift-up");
-    {
-        let state = shared.borrow();
-        let patch = &state.assets.as_ref().unwrap().textures()[index].patches[0];
-        assert_eq!((patch.origin_x, patch.origin_y), (x - 1, y - 10));
-    }
-    window
-        .update(cx, |tab, window, cx| {
-            window.focus(&tab.inputs[&Input::Width].focus_handle(cx), cx);
-        })
-        .unwrap();
-    cx.simulate_keystrokes(window.into(), "up");
-    let state = shared.borrow();
-    let patch = &state.assets.as_ref().unwrap().textures()[index].patches[0];
+        EditorPreferences::default(),
+    );
+    let mut tab = TextureTab::new();
+    tab.activate(&mut session);
     assert_eq!(
-        patch.origin_y,
-        y - 10,
-        "arrows in a field must not move its patch"
+        tab.current,
+        Some(0),
+        "doom1.wad's first texture set is not empty"
+    );
+    (session, tab)
+}
+
+fn send(tab: &mut TextureTab, session: &mut Session, messages: impl IntoIterator<Item = Message>) {
+    for message in messages {
+        let _ = tab.update(session, message);
+    }
+}
+
+fn shown(tab: &TextureTab) -> Handle {
+    tab.preview
+        .as_ref()
+        .map(|shown| shown.image.clone())
+        .expect("the selected texture has a preview")
+}
+
+/// Whether `image` holds the only reference to its pixels.
+fn sole_owner(image: &Handle) -> bool {
+    match image {
+        Handle::Rgba {
+            pixels,
+            ..
+        } => pixels.is_unique(),
+        Handle::Path(..) | Handle::Bytes(..) => panic!("previews are composed from pixels"),
+    }
+}
+
+fn patches<'a>(session: &'a Session, tab: &TextureTab) -> &'a [PatchPlacement] {
+    let index = tab.current.expect("a texture is selected");
+    &session
+        .assets
+        .as_ref()
+        .expect("doom1.wad assets load")
+        .textures()[index]
+        .patches
+}
+
+/// Width and height of the selected texture.
+fn dimensions(session: &Session, tab: &TextureTab) -> (i32, i32) {
+    let index = tab.current.expect("a texture is selected");
+    let def = &session
+        .assets
+        .as_ref()
+        .expect("doom1.wad assets load")
+        .textures()[index];
+    (def.width, def.height)
+}
+
+#[test]
+fn closing_resources_evicts_current_and_pending_previews_while_hidden() {
+    let (mut session, mut tab) = doom1_tab();
+    let first = shown(&tab);
+    assert!(!sole_owner(&first), "the tab holds the preview it shows");
+
+    send(&mut tab, &mut session, [Message::Select(1)]);
+    let second = shown(&tab);
+    assert!(
+        sole_owner(&first),
+        "selecting another texture releases the old preview"
+    );
+    assert!(!sole_owner(&second), "the tab holds the new preview");
+
+    session.invalidate_wad_caches();
+    tab.close_resources();
+    assert!(
+        tab.preview.is_none() && tab.current.is_none(),
+        "nothing stays selected"
+    );
+}
+
+#[test]
+fn entering_a_patch_name_adds_it_once_before_the_field_blurs() {
+    let (mut session, mut tab) = doom1_tab();
+    let before = patches(&session, &tab).len();
+
+    send(
+        &mut tab,
+        &mut session,
+        [
+            Message::PatchNameInput("WALL00_1".to_owned()),
+            Message::PatchNameSubmit,
+            Message::PatchNameSubmit,
+        ],
+    );
+    tab.commit_draft(&mut session);
+
+    let after = patches(&session, &tab);
+    assert_eq!(
+        after.len(),
+        before + 1,
+        "a repeated Enter or the blur adds nothing more"
+    );
+    assert_eq!(
+        after.last().map(|patch| patch.patch.as_str()),
+        Some("WALL00_1")
+    );
+}
+
+#[test]
+fn a_step_acts_on_its_own_field_alone() {
+    let (mut session, mut tab) = doom1_tab();
+    let (width, height) = dimensions(&session, &tab);
+    assert!(
+        width != 51 && height != 77,
+        "the typed values must change the texture"
+    );
+
+    send(
+        &mut tab,
+        &mut session,
+        [
+            Message::Number(Field::Width, "50".to_owned()),
+            Message::DraftStep {
+                id: Field::Width.id(),
+                delta: 1,
+            },
+        ],
+    );
+    assert_eq!(
+        dimensions(&session, &tab),
+        (51, height),
+        "the step continues from the typed text"
+    );
+    send(&mut tab, &mut session, [Message::Edit(EditAction::Undo)]);
+    assert_eq!(
+        dimensions(&session, &tab),
+        (width, height),
+        "one undo returns the width from before the typing"
+    );
+
+    send(
+        &mut tab,
+        &mut session,
+        [
+            Message::Number(Field::Height, "77".to_owned()),
+            Message::DraftStep {
+                id: widget::Id::new("not-a-texture-field"),
+                delta: 1,
+            },
+            Message::Step(Field::Width, 1),
+        ],
+    );
+    assert_eq!(
+        dimensions(&session, &tab),
+        (width + 1, height),
+        "only the stepped field changes"
+    );
+    assert_eq!(
+        tab.numbers[&Field::Height].field.text(),
+        "77",
+        "the Height text stays pending"
     );
 }

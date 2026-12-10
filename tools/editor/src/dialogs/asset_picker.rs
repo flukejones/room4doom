@@ -1,191 +1,242 @@
-//! Shared texture, flat and patch selection grid.
+//! The asset picker, and the texture, flat and patch grid it shares with the wall and sector editors.
 
 pub(crate) mod actions;
 
-use super::*;
-use crate::components::types::GfxEntry;
-use std::ops::Range;
+use iced::widget::image::FilterMethod;
+use iced::widget::{self, Column, Image, Row, Widget as _, responsive, space, text};
+use iced::{ContentFit, Length};
+use ui_common::draft::Draft;
+use ui_common::metrics::{GAP, SCROLLBAR_SPACING, SCROLLBAR_WIDTH};
+use ui_common::virtual_list::{ListScroll, virtual_list};
+use ui_common::widgets::{label, row_label, text_field, tool_button};
+use ui_common::{Element, form};
 
-#[derive(Clone)]
+use super::{Control, Message as DialogMessage};
+use crate::app::session::Session;
+use crate::components::types::GfxEntry;
+use actions::TexBrowseTarget;
+
+pub(super) const FILTER: widget::Id = widget::Id::new("dialog-asset-filter");
+pub(super) const GRID: widget::Id = widget::Id::new("dialog-asset-grid");
+const THUMB: f32 = 128.;
+const TILE_HEIGHT: f32 = 168.;
+pub(super) const TILE_ROW: f32 = TILE_HEIGHT + GAP;
+
+#[derive(Clone, Debug)]
+pub(crate) enum Message {
+    Filter(String),
+    Pick(usize),
+}
+
 pub(crate) struct AssetPickerDraft {
     pub(crate) entries: Vec<GfxEntry>,
-    pub(crate) active_index: i32,
-    pub(crate) title: String,
-    pub(crate) filter: String,
+    pub(crate) active_index: Option<usize>,
+    pub(crate) filter: Draft,
+    pub(crate) target: Option<TexBrowseTarget>,
+    /// The name the picker was opened on, re-found after each filter change.
+    pub(crate) current: Option<String>,
+}
+
+impl From<Message> for DialogMessage {
+    fn from(message: Message) -> Self {
+        Self::Control(Control::Picker(message))
+    }
 }
 
 impl Default for AssetPickerDraft {
     fn default() -> Self {
         Self {
-            entries: Default::default(),
-            active_index: -1,
-            title: "Textures".into(),
-            filter: String::new(),
+            entries: Vec::new(),
+            active_index: None,
+            filter: Draft::new(String::new()),
+            target: None,
+            current: None,
         }
     }
 }
 
-#[derive(Default)]
-pub(super) struct AssetGridState {
-    scroll: UniformListScrollHandle,
-    selected: Option<(i32, usize)>,
+pub(super) fn update(
+    picker: &mut AssetPickerDraft,
+    session: &mut Session,
+    message: Message,
+) -> Option<(TexBrowseTarget, String)> {
+    match message {
+        Message::Filter(text) => {
+            picker.filter.edit(text);
+            actions::rebuild_entries(picker, session);
+            None
+        }
+        Message::Pick(index) => Some((picker.target?, picker.entries.get(index)?.name.clone())),
+    }
 }
 
-impl DialogsView {
-    pub(super) fn asset_browser(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let filter = self.forms.field(
-            "asset-filter",
-            "Filter",
-            &self.drafts.asset_picker.filter,
-            cx.listener(|this, value: &String, _, cx| {
-                this.drafts.asset_picker.filter = value.clone();
-                actions::rebuild_entries(&mut this.drafts, &mut this.shared.borrow_mut());
-                cx.notify();
-            }),
-            |_, _, _| {},
-            window,
-            cx,
-        );
-        let grid = self.asset_grid(
-            "browser",
-            |this| &this.drafts.asset_picker.entries,
-            self.drafts.asset_picker.active_index,
-            self.popup_geom(PopupId::Browser).w - 24.,
-            cx,
-            Self::pick_asset,
-        );
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .gap_2()
-            .child(div().flex_none().child(filter))
-            .child(grid)
-            .into_any_element()
-    }
+pub(super) fn view<'a>(
+    picker: &'a AssetPickerDraft,
+    scroll: &'a ListScroll,
+) -> Element<'a, DialogMessage> {
+    let filter = text_field(FILTER, "Filter", picker.filter.text())
+        .on_input(|text| DialogMessage::from(Message::Filter(text)));
+    let assets = grid(scroll, &picker.entries, picker.active_index, |index| {
+        DialogMessage::from(Message::Pick(index))
+    });
+    Column::with_children([form::field("Filter", filter.boxed()), assets])
+        .spacing(GAP)
+        .height(Length::Fill)
+        .boxed()
+}
 
-    fn pick_asset(&mut self, name: &str, cx: &mut Context<Self>) {
-        if let Some(target) = self.drafts.browse_target.take() {
-            cx.emit(DialogsEvent::AssetPicked {
-                target,
-                name: name.to_owned(),
-            });
-        }
-        self.close_popup(cx);
-    }
-
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "Popup width bounds the visible column count."
-    )]
-    pub(super) fn asset_grid(
-        &mut self,
-        id: &'static str,
-        entries: fn(&Self) -> &[GfxEntry],
-        active: i32,
-        width: f32,
-        cx: &Context<Self>,
-        picked: fn(&mut Self, &str, &mut Context<Self>),
-    ) -> AnyElement {
-        // Each 128px tile has an 8px gap, except after the last column.
-        let columns = ((width + 8.) / 136.).floor().max(1.) as usize;
-        let state = self.asset_grids.entry(id).or_default();
-        if state.selected != Some((active, columns)) {
-            if let Ok(active) = usize::try_from(active) {
-                state
-                    .scroll
-                    .scroll_to_item(active / columns, ScrollStrategy::Nearest);
-            }
-            state.selected = Some((active, columns));
-        }
-        let scroll = state.scroll.clone();
-        uniform_list(
-            format!("asset-grid-{id}"),
-            entries(self).len().div_ceil(columns),
-            cx.processor(move |this, range: Range<usize>, _, cx| {
-                range
-                    .map(|row| {
-                        let mut line = div().flex().gap_2().h(px(176.));
-                        for i in row * columns..((row + 1) * columns).min(entries(this).len()) {
-                            let Some(entry) = entries(this).get(i).cloned() else {
-                                continue;
-                            };
-                            let inputs = this.forms.inputs.clone();
-                            let focus = this.forms.focus.clone();
-                            let name = entry.name.clone();
-                            let image = this.forms.image(format!("asset-{id}-{i}"), entry.thumb);
-                            line = line.child(
-                                Button::new((SharedString::from(format!("asset-{id}")), i), "")
-                                    .tab_index(0_isize)
-                                    .width(px(128.))
-                                    .height(px(168.))
-                                    .style(ButtonStyle::Outlined)
-                                    .selected_style(ButtonStyle::Tinted(TintColor::Accent))
-                                    .toggle_state(active == row_index(i))
-                                    .aria_label(entry.name.clone())
-                                    .on_click({
-                                        let callback = cx.listener(move |this, _, _, cx| {
-                                            picked(this, &name, cx);
-                                        });
-                                        move |event, window, cx| {
-                                            if flush_input_registry(&inputs, window, cx) {
-                                                window.focus(&focus, cx);
-                                            }
-                                            callback(event, window, cx);
-                                        }
-                                    })
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(2.))
-                                            .w_full()
-                                            .h_full()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .child(
-                                                div()
-                                                    .relative()
-                                                    .aspect_square()
-                                                    .flex_none()
-                                                    .w_full()
-                                                    .overflow_hidden()
-                                                    .child(
-                                                        div()
-                                                            .absolute()
-                                                            .size_full()
-                                                            .children(image),
-                                                    ),
-                                            )
-                                            .child(Label::new(entry.name).truncate())
-                                            .child(
-                                                Label::new(format!(
-                                                    "{}×{}",
-                                                    entry.tex_w, entry.tex_h
-                                                ))
-                                                .size(LabelSize::XSmall)
-                                                .color(Color::Muted),
-                                            ),
-                                    ),
-                            );
-                        }
-                        line.into_any_element()
-                    })
-                    .collect()
-            }),
+pub(super) fn grid<'a>(
+    scroll: &'a ListScroll,
+    entries: &'a [GfxEntry],
+    active: Option<usize>,
+    pick: fn(usize) -> DialogMessage,
+) -> Element<'a, DialogMessage> {
+    responsive(move |size| {
+        let columns = columns(size.width);
+        virtual_list(
+            GRID,
+            scroll,
+            entries.len().div_ceil(columns),
+            TILE_ROW,
+            move |row| tiles(entries, row, columns, active, pick),
+            DialogMessage::Scrolled,
         )
-        .flex_1()
-        .min_h_0()
-        .w_full()
-        .track_scroll(&scroll)
-        .into_any_element()
-    }
+    })
+    .boxed()
+}
+
+/// Tile columns that fit `width` beside the scrollbar's gutter.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a window holds at most a few dozen tile columns"
+)]
+pub(super) fn columns(width: f32) -> usize {
+    let usable = (width - SCROLLBAR_WIDTH - SCROLLBAR_SPACING + GAP).max(0.);
+    ((usable / (THUMB + GAP)).floor() as usize).max(1)
+}
+
+fn tiles(
+    entries: &[GfxEntry],
+    row: usize,
+    columns: usize,
+    active: Option<usize>,
+    pick: fn(usize) -> DialogMessage,
+) -> Element<'_, DialogMessage> {
+    let first = row * columns;
+    let last = (first + columns).min(entries.len());
+    Row::with_children(
+        (first..last).map(|index| tile(&entries[index], active == Some(index), pick(index))),
+    )
+    .spacing(GAP)
+    .boxed()
+}
+
+fn tile(entry: &GfxEntry, selected: bool, press: DialogMessage) -> Element<'_, DialogMessage> {
+    let thumb: Element<'_, DialogMessage> = match &entry.thumb {
+        Some(handle) => Image::new(handle.clone())
+            .width(THUMB)
+            .height(THUMB)
+            .content_fit(ContentFit::Contain)
+            .filter_method(FilterMethod::Nearest)
+            .boxed(),
+        None => space().width(THUMB).height(THUMB).boxed(),
+    };
+    let size = label(format!("{}×{}", entry.tex_w, entry.tex_h)).style(text::secondary);
+    let content =
+        Column::with_children([thumb, row_label(entry.name.as_str()).boxed(), size.boxed()]);
+    tool_button(content.boxed(), selected)
+        .padding(0.)
+        .width(THUMB)
+        .height(TILE_HEIGHT)
+        .on_press(press)
+        .boxed()
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use iced::Size;
+    use ui_common::metrics::PADDING;
+
+    use super::*;
+    use crate::app::action::Action;
+    use crate::boundary::TexSlot;
+    use crate::dialogs::DialogRequest;
+    use crate::dialogs::tests::{Fixture, operations};
+
+    #[test]
+    fn native_asset_dialogs_fill_height_and_keep_wall_selection_visible() {
+        let mut fixture = Fixture::doom1();
+        assert!(
+            fixture.session.ensure_assets(),
+            "doom1.wad loads its textures"
+        );
+        let assets = fixture.session.assets.as_ref().expect("ensured above");
+        let last = assets
+            .textures()
+            .last()
+            .expect("doom1.wad has textures")
+            .name
+            .as_str()
+            .to_owned();
+        fixture.open(DialogRequest::AssetPicker {
+            target: TexBrowseTarget::LineSlot(TexSlot::FrontMid),
+            current: Some(last.clone()),
+        });
+        let size = Size::new(840., 520.);
+        let grid_bounds = |fixture: &Fixture, size| {
+            fixture.simulate(size, |mut ui| {
+                ui.find(GRID).expect("the grid lays out").bounds()
+            })
+        };
+
+        let bounds = grid_bounds(&fixture, size);
+        assert!(
+            (size.height - bounds.y - bounds.height - PADDING).abs() < 1.,
+            "the grid reaches the dialog's bottom padding: {bounds:?}"
+        );
+        let revealed = fixture.settle(size, Vec::new());
+        let width = fixture
+            .dialogs
+            .open
+            .as_ref()
+            .expect("the picker is open")
+            .list_width;
+        let second_row = fixture.dialogs.drafts.picker.entries[columns(width)]
+            .name
+            .clone();
+        assert!(
+            fixture.laid_out(size, &second_row),
+            "the grid reported its viewport"
+        );
+        assert!(
+            !fixture.laid_out(size, &last),
+            "the wall's texture starts below the first rows"
+        );
+        fixture.settle(size, operations(revealed));
+        assert!(
+            fixture.laid_out(size, &last),
+            "opening scrolls the wall's texture into view"
+        );
+
+        let narrow = Size::new(560., 520.);
+        let revealed = fixture.settle(narrow, Vec::new());
+        fixture.settle(narrow, operations(revealed));
+        assert!(
+            fixture.laid_out(narrow, &last),
+            "a new column count scrolls the texture back into view"
+        );
+        let rescrolled = fixture.settle(narrow, Vec::new());
+        assert!(
+            rescrolled
+                .iter()
+                .all(|action| matches!(action, Action::None)),
+            "a scroll at the same column count stays where the user put it"
+        );
+
+        let grown = grid_bounds(&fixture, Size::new(1000., 800.));
+        assert!(
+            grown.height > bounds.height + 100.,
+            "the grid grows with the window: {grown:?}"
+        );
+    }
+}

@@ -1,6 +1,7 @@
 //! Built-in thing types used when no project `things.dsp` is loaded.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use editor_core::ThingFlags;
@@ -182,7 +183,7 @@ pub fn thing_palette(doom2: bool, sprite_present: impl Fn(&str) -> bool) -> Vec<
 
 pub const LAUNCH_THING_KINDS: &[i32] = &[1, 2, 3, 4, 11];
 
-pub(crate) fn launch_type_choices(selected: i32) -> std::rc::Rc<[(i32, gpui::SharedString)]> {
+pub(crate) fn launch_type_choices(selected: i32) -> Rc<[(i32, String)]> {
     LAUNCH_THING_KINDS
         .iter()
         .copied()
@@ -190,7 +191,7 @@ pub(crate) fn launch_type_choices(selected: i32) -> std::rc::Rc<[(i32, gpui::Sha
         .map(|kind| {
             let name = launch_thing_name(kind);
             let label = if name == "(unknown)" {
-                format!("Thing {kind}").into()
+                format!("Thing {kind}")
             } else {
                 name.into()
             };

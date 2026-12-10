@@ -565,8 +565,8 @@ fn block_lines_iterator(
     let start = bm.block_offsets[idx];
     let end = bm.block_offsets[idx + 1];
 
-    for i in start..end {
-        let mut line = bm.block_lines[i].clone();
+    for line in &bm.block_lines[start..end] {
+        let mut line = line.clone();
         if line.valid_count == valid_count {
             continue;
         }

@@ -305,7 +305,7 @@ impl LevelEditorState {
             mirror_fixup(map, &survivors);
         }
         derive_thing_heights(map);
-        self.dirty = true;
+        self.undo.mark_dirty();
         Damage::Edited
     }
 

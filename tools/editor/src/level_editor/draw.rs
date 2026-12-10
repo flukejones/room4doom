@@ -83,7 +83,7 @@ impl LevelEditorState {
         }
         let map = self.map.as_ref().expect("checked above");
         self.undo.record(EditAction::DrawLine, map);
-        self.dirty = true;
+        self.undo.mark_dirty();
         for pair in points.windows(2) {
             self.append_edge(pair[0], pair[1]);
         }
@@ -124,7 +124,7 @@ impl LevelEditorState {
         let base = self.line_key_snapshot();
         let map = self.map.as_ref().expect("checked above");
         self.undo.record(EditAction::DrawLine, map);
-        self.dirty = true;
+        self.undo.mark_dirty();
         for i in 0..points.len() {
             let a = points[i];
             let b = points[(i + 1) % points.len()];

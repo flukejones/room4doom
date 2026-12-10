@@ -8,10 +8,10 @@ use editor_core::{
 
 use super::LevelEditorState;
 use crate::level_editor::state::{Damage, MapClipboard, SelItem};
-use crate::undo::{EditAction, EditSession, UndoStack};
+use crate::undo::{EditAction, UndoStack};
 
 impl LevelEditorState {
-    /// Apply an undo-stack step (`UndoStack::undo`/`redo`): on success clear the selection, mark dirty, and report `Geometry`; otherwise `None`.
+    /// Apply an undo-stack step (`UndoStack::undo`/`redo`): on success clear the selection and report `Edited`; otherwise `None`.
     fn apply_history<T>(
         &mut self,
         step: impl Fn(&mut UndoStack, &mut EditorMap) -> Option<T>,
@@ -22,7 +22,6 @@ impl LevelEditorState {
         if step(&mut self.undo, map).is_some() {
             self.selection.clear();
             self.selected_surface = None;
-            self.dirty = true;
             Damage::Edited
         } else {
             Damage::None
@@ -37,39 +36,26 @@ impl LevelEditorState {
         self.apply_history(UndoStack::redo)
     }
 
-    /// Open a popup edit session: live edits write through with no undo record.
-    pub fn begin_session(&self) -> Option<EditSession> {
-        let map = self.map.as_ref()?;
-        Some(EditSession {
-            snapshot: bincode::serialize(map).expect("EditorMap always serializes"),
-            was_dirty: self.dirty,
-        })
-    }
-
-    /// Apply: record the session's open state as ONE undo step; no-op if nothing changed.
-    pub fn commit_session(&mut self, action: EditAction, session: EditSession) {
-        let unchanged = self.map.as_ref().is_some_and(|m| {
-            bincode::serialize(m).expect("EditorMap always serializes") == session.snapshot
-        });
-        if unchanged {
-            self.dirty = session.was_dirty;
-            return;
+    /// A live editor calls this before each write: the first opens a run whose writes record no history.
+    pub fn begin_run(&mut self, action: EditAction) {
+        if let Some(map) = &self.map {
+            self.undo.begin_run(action, map);
         }
-        self.undo.record_snapshot(action, session.snapshot);
-        self.dirty = true;
     }
 
-    /// Cancel: restore the session's open state; no undo record.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "consume the edit-session token so a cancelled session cannot later be committed"
-    )]
-    pub fn cancel_session(&mut self, session: EditSession) -> Damage {
-        let Some(map) = self.map.as_mut() else {
+    /// Apply: the run becomes one undo step; none when the map is back where the run began.
+    pub fn commit_run(&mut self) {
+        if let Some(map) = &self.map {
+            self.undo.commit_run(map);
+        }
+    }
+
+    /// Cancel: restore the map the run began on; no undo record.
+    pub fn cancel_run(&mut self) -> Damage {
+        let (Some(map), Some(before)) = (self.map.as_mut(), self.undo.cancel_run()) else {
             return Damage::None;
         };
-        *map = bincode::deserialize(&session.snapshot).expect("snapshots round-trip");
-        self.dirty = session.was_dirty;
+        *map = before;
         Damage::Edited
     }
 
@@ -139,7 +125,7 @@ impl LevelEditorState {
         merge_sectors(map, &merges);
 
         self.selection.clear();
-        self.dirty = true;
+        self.undo.mark_dirty();
         Damage::Edited
     }
 
@@ -224,7 +210,7 @@ impl LevelEditorState {
             for k in things {
                 selection.push(SelItem::Thing(k));
             }
-            self.dirty = true;
+            self.undo.mark_dirty();
             Damage::Edited
         } else {
             Damage::None

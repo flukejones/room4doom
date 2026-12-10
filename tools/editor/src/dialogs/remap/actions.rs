@@ -1,19 +1,21 @@
-//! Bulk remap dialog: scan unknown/in-use values, fill right column, Apply.
+//! Bulk remap: list the values in use, take a replacement per row, apply them as one undo step.
 
-use crate::app::session::{Damage, EditorSession};
-use crate::components::types::RemapKind as UiRemapKind;
-use crate::components::types::RemapRow;
-use crate::dialogs::drafts::DialogDrafts;
+use editor_core::{Name8, SpecialDef};
+use ui_common::draft::Draft;
+
+use super::{RemapDraft, RemapRow};
+use crate::app::session::Session;
+use crate::level_editor::LevelEditorState;
 use crate::level_editor::remap::{RemapKind, RemapPair, apply_remap, collect_unknown};
+use crate::level_editor::state::Damage;
 use crate::undo::EditAction;
-use editor_core::SpecialDef;
 
-fn specials_for(state: &EditorSession, kind: RemapKind) -> Option<&[SpecialDef]> {
-    let project = state.project.as_ref()?;
+fn specials_for(session: &Session, kind: RemapKind) -> Option<&[SpecialDef]> {
+    let project = session.project.as_ref()?;
     match kind {
         RemapKind::LineSpecial => Some(&project.line_specials),
         RemapKind::SectorSpecial => Some(&project.sector_specials),
-        _ => None,
+        RemapKind::Thing | RemapKind::Texture | RemapKind::Flat => None,
     }
 }
 
@@ -24,142 +26,112 @@ fn special_desc(specials: &[SpecialDef], value: i32) -> Option<&str> {
         .map(|s| s.desc.as_str())
 }
 
-fn rebuild_rows(drafts: &mut DialogDrafts, state: &mut EditorSession, kind: RemapKind) {
-    drafts.remap.kind = kind.into();
-    state.ensure_assets();
-    let unknown = match &state.map_editor.map {
-        Some(map) => collect_unknown(map, kind, state.assets.as_ref(), specials_for(state, kind)),
+/// Special kinds label a row by its description; the row keeps the numeric value for Apply.
+fn rebuild_rows(
+    remap: &mut RemapDraft,
+    session: &mut Session,
+    editor: &LevelEditorState,
+    kind: RemapKind,
+) {
+    remap.kind = kind;
+    session.ensure_assets();
+    let specials = specials_for(session, kind);
+    let unknown = match &editor.map {
+        Some(map) => collect_unknown(map, kind, session.assets.as_ref(), specials),
         None => Vec::new(),
     };
-    drafts.remap_pairs = unknown
+    remap.rows = unknown
         .into_iter()
-        .map(|from| RemapPair {
-            from,
-            to: String::new(),
+        .map(|from| {
+            let desc = specials.and_then(|sp| special_desc(sp, from.parse::<i32>().ok()?));
+            RemapRow {
+                label: desc.map_or_else(|| from.clone(), str::to_owned),
+                from,
+                to: Draft::new(String::new()),
+            }
         })
         .collect();
-    // Special kinds: label shows description; pair stores numeric value for Apply.
-    let rows: Vec<RemapRow> = {
-        let specials = specials_for(state, kind);
-        drafts
-            .remap_pairs
-            .iter()
-            .map(|p| {
-                let desc = specials.and_then(|sp| {
-                    let value = p.from.parse::<i32>().ok()?;
-                    special_desc(sp, value)
-                });
-                let label = desc.map(str::to_owned).unwrap_or_else(|| p.from.clone());
-                RemapRow {
-                    from: label,
-                    to: p.to.clone(),
-                }
-            })
-            .collect()
-    };
-    drafts.remap.rows = rows;
 }
 
-pub(crate) fn populate(drafts: &mut DialogDrafts, state: &mut EditorSession) {
-    rebuild_rows(drafts, state, RemapKind::Thing);
-    drafts.remap.status.clear();
+pub(crate) fn populate(remap: &mut RemapDraft, session: &mut Session, editor: &LevelEditorState) {
+    rebuild_rows(remap, session, editor, RemapKind::Thing);
+    remap.status.clear();
 }
 
 pub(crate) fn kind_changed(
-    drafts: &mut DialogDrafts,
-    state: &mut EditorSession,
-    kind: UiRemapKind,
+    remap: &mut RemapDraft,
+    session: &mut Session,
+    editor: &LevelEditorState,
+    kind: RemapKind,
 ) {
-    rebuild_rows(drafts, state, kind.into());
+    rebuild_rows(remap, session, editor, kind);
 }
 
-pub(crate) fn to_edited(
-    drafts: &mut DialogDrafts,
-    state: &EditorSession,
-    index: i32,
-    text: String,
-) {
-    let kind = RemapKind::from(drafts.remap.kind);
-    if let Some(row) = drafts.remap.rows.get_mut(index as usize) {
-        row.to.clone_from(&text);
-    }
-    // Special-kind: description resolves to numeric value; otherwise pass through.
-    let resolved = specials_for(state, kind)
+/// A special's description resolves to its numeric value; other text passes through.
+fn resolve(specials: Option<&[SpecialDef]>, text: &str) -> String {
+    specials
         .and_then(|sp| {
             sp.iter()
                 .find(|d| d.desc.eq_ignore_ascii_case(text.trim()))
                 .map(|d| d.value.to_string())
         })
-        .unwrap_or(text);
-    if let Some(pair) = drafts.remap_pairs.get_mut(index as usize) {
-        pair.to = resolved;
+        .unwrap_or_else(|| text.to_owned())
+}
+
+/// Why `to` is no value of `kind`, if it is not.
+fn rejects(kind: RemapKind, to: &str) -> Option<&'static str> {
+    match kind {
+        RemapKind::Thing | RemapKind::LineSpecial | RemapKind::SectorSpecial => {
+            to.parse::<i32>().is_err().then_some("not a number")
+        }
+        RemapKind::Texture | RemapKind::Flat => {
+            Name8::from_dwd_field(to).is_err().then_some("not a name")
+        }
     }
 }
 
-pub(crate) fn apply(drafts: &mut DialogDrafts, state: &mut EditorSession) -> Damage {
-    let (damage, changed, invalid, kind) = {
-        let kind = RemapKind::from(drafts.remap.kind);
-        let filled: Vec<RemapPair> = drafts
-            .remap_pairs
-            .iter()
-            .filter(|p| !p.to.trim().is_empty())
-            .cloned()
-            .collect();
-        let invalid = filled
-            .iter()
-            .filter(|p| p.to.trim().parse::<i32>().is_err())
-            .count();
-        let pairs: Vec<RemapPair> = filled
-            .into_iter()
-            .filter(|p| p.to.trim().parse::<i32>().is_ok())
-            .collect();
-        let Some(map) = &mut state.map_editor.map else {
-            return Damage::None;
-        };
-        if pairs.is_empty() {
-            (Damage::None, 0, invalid, kind)
-        } else {
-            state.map_editor.undo.record(EditAction::RemapApply, map);
+pub(crate) fn apply(
+    remap: &mut RemapDraft,
+    session: &mut Session,
+    editor: &mut LevelEditorState,
+) -> Damage {
+    let kind = remap.kind;
+    let specials = specials_for(session, kind);
+    let mut pairs = Vec::with_capacity(remap.rows.len());
+    let mut skipped: Option<(usize, &str)> = None;
+    for row in &remap.rows {
+        let to = row.to.text().trim();
+        if to.is_empty() {
+            continue;
+        }
+        let to = resolve(specials, to);
+        match rejects(kind, &to) {
+            Some(reason) => skipped.get_or_insert((0, reason)).0 += 1,
+            None => pairs.push(RemapPair {
+                from: row.from.clone(),
+                to,
+            }),
+        }
+    }
+    let (damage, changed) = match &mut editor.map {
+        Some(map) if !pairs.is_empty() => {
+            editor.undo.record(EditAction::RemapApply, map);
             let changed = apply_remap(map, kind, &pairs);
             if changed > 0 {
-                state.map_editor.dirty = true;
-                (Damage::Edited, changed, invalid, kind)
+                editor.undo.mark_dirty();
+                (Damage::Edited, changed)
             } else {
-                state.map_editor.undo.discard_last();
-                (Damage::None, 0, invalid, kind)
+                editor.undo.discard_last();
+                (Damage::None, 0)
             }
         }
+        Some(_) => (Damage::None, 0),
+        None => return Damage::None,
     };
-    let status = if invalid > 0 {
-        format!("changed {changed} fields, {invalid} skipped (not a number)")
-    } else {
-        format!("changed {changed} fields")
+    remap.status = match skipped {
+        Some((count, reason)) => format!("changed {changed} fields, {count} skipped ({reason})"),
+        None => format!("changed {changed} fields"),
     };
-    drafts.remap.status = status;
-    rebuild_rows(drafts, state, kind);
+    rebuild_rows(remap, session, editor, kind);
     damage
-}
-
-impl From<RemapKind> for UiRemapKind {
-    fn from(k: RemapKind) -> Self {
-        match k {
-            RemapKind::Thing => Self::Thing,
-            RemapKind::Texture => Self::Texture,
-            RemapKind::Flat => Self::Flat,
-            RemapKind::LineSpecial => Self::LineSpecial,
-            RemapKind::SectorSpecial => Self::SectorSpecial,
-        }
-    }
-}
-
-impl From<UiRemapKind> for RemapKind {
-    fn from(k: UiRemapKind) -> Self {
-        match k {
-            UiRemapKind::Thing => Self::Thing,
-            UiRemapKind::Texture => Self::Texture,
-            UiRemapKind::Flat => Self::Flat,
-            UiRemapKind::LineSpecial => Self::LineSpecial,
-            UiRemapKind::SectorSpecial => Self::SectorSpecial,
-        }
-    }
 }

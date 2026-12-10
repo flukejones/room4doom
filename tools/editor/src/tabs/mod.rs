@@ -1,5 +1,40 @@
-//! Persistent GPUI components for the editor's three workspaces.
+//! The editor's three workspaces and the bar that switches between them.
 
 pub(crate) mod map_editor;
 pub(crate) mod texture_editor;
 pub(crate) mod wad_browser;
+
+use iced::widget::{Row, Widget as _};
+use ui_common::Element;
+use ui_common::metrics::GAP;
+use ui_common::widgets::{label, tool_button};
+
+use crate::app::Message;
+
+const TABS: [Tab; 3] = [Tab::Project, Tab::Map, Tab::Textures];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tab {
+    Project,
+    Map,
+    Textures,
+}
+
+/// The tab buttons; the Map tab names the open `map`.
+pub(crate) fn tab_bar<'a>(selected: Tab, map: Option<&str>) -> Element<'a, Message> {
+    let tabs = TABS.map(|tab| {
+        let name = match (tab, map) {
+            (Tab::Project, _) => label("Project"),
+            (Tab::Map, Some(map)) => label(format!("Map - {map}")),
+            (Tab::Map, None) => label("Map"),
+            (Tab::Textures, _) => label("Texture Editor"),
+        };
+        tool_button(name.boxed(), tab == selected)
+            .on_press(Message::SelectTab(tab))
+            .boxed()
+    });
+    Row::with_children(tabs)
+        .spacing(GAP)
+        .padding([GAP / 2., GAP])
+        .boxed()
+}

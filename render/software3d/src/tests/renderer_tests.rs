@@ -29,8 +29,9 @@ fn test_frustum_clipping() {
     assert!(renderer.rasterizer.clipped_vertices_len <= MAX_CLIPPED_VERTICES);
 
     // All clipped vertices should be within frustum bounds
-    for i in 0..renderer.rasterizer.clipped_vertices_len {
-        let v = renderer.rasterizer.clipped_vertices_buffer[i];
+    let clipped =
+        &renderer.rasterizer.clipped_vertices_buffer[..renderer.rasterizer.clipped_vertices_len];
+    for (i, &v) in clipped.iter().enumerate() {
         assert!(
             v.x >= -v.w - 0.001 && v.x <= v.w + 0.001,
             "Vertex {} x={} outside [-w, w] where w={}",
@@ -160,8 +161,9 @@ fn test_clip_against_single_plane() {
 
     // All resulting vertices should satisfy the left plane equation
     let left_plane = Vec4::new(1.0, 0.0, 0.0, 1.0);
-    for i in 0..renderer.rasterizer.clipped_vertices_len {
-        let v = renderer.rasterizer.clipped_vertices_buffer[i];
+    let clipped =
+        &renderer.rasterizer.clipped_vertices_buffer[..renderer.rasterizer.clipped_vertices_len];
+    for (i, &v) in clipped.iter().enumerate() {
         let distance = left_plane.dot(v);
         assert!(
             distance >= -0.001,

@@ -890,8 +890,7 @@ impl BSP3D {
     /// [`Self::triangles`]). `attr(poly_idx)` builds the value. `out` is cleared.
     pub fn fan_corner_attr<T: Copy>(&self, out: &mut Vec<T>, attr: impl Fn(usize) -> T) {
         out.clear();
-        for poly_idx in 0..self.poly_vertex_range.len() {
-            let (start, end) = self.poly_vertex_range[poly_idx];
+        for (poly_idx, &(start, end)) in self.poly_vertex_range.iter().enumerate() {
             let n = end - start;
             if n < 3 {
                 continue;
