@@ -113,21 +113,21 @@ pub(super) fn update(
             return tab.dispatch(session, colours, &[command]);
         }
         Message::TrimInput(which, text) => {
-            tab.trim_fields.field(which).input(text);
+            tab.document.trim_fields.field(which).input(text);
         }
         Message::TrimStep(which, delta) => {
-            tab.trim_fields.field(which).step(delta);
+            tab.document.trim_fields.field(which).step(delta);
         }
         Message::TrimSubmit(which) => {
-            tab.trim_fields.field(which).commit();
+            tab.document.trim_fields.field(which).commit();
         }
         Message::TrimApply => {
-            if let Some(trim) = tab.trim.take() {
-                let command = tab.trim_fields.command(trim);
+            if let Some(trim) = tab.document.trim.take() {
+                let command = tab.document.trim_fields.command(trim);
                 return tab.dispatch(session, colours, &[command]);
             }
         }
-        Message::TrimCancel => tab.trim = None,
+        Message::TrimCancel => tab.document.trim = None,
     }
     Action::None
 }
@@ -180,7 +180,7 @@ fn clamp(at: [f32; 2], extent: [f32; 2], viewport: [f32; 2]) -> Point {
 }
 
 fn hover_card<'a>(tab: &'a MapTab, session: &Session) -> Option<Element<'a, MapMessage>> {
-    let shown = card(tab.hover.card.as_ref()?);
+    let shown = card(tab.document.hover.card.as_ref()?);
     if session.prefs.preview_mode == PreviewMode::PinnedCorner {
         return Some(
             Container::new(shown)
@@ -193,7 +193,7 @@ fn hover_card<'a>(tab: &'a MapTab, session: &Session) -> Option<Element<'a, MapM
         );
     }
     let viewport = tab.editor.camera.viewport();
-    let at = clamp(tab.hover.at, [CARD_EXTENT, CARD_EXTENT], viewport);
+    let at = clamp(tab.document.hover.at, [CARD_EXTENT, CARD_EXTENT], viewport);
     Some(pin(shown).position(at).boxed())
 }
 
@@ -202,10 +202,11 @@ fn hover_card<'a>(tab: &'a MapTab, session: &Session) -> Option<Element<'a, MapM
     reason = "display coordinates round floating point Doom units"
 )]
 fn coordinates(tab: &MapTab) -> Option<Element<'_, MapMessage>> {
-    if tab.trim.is_some() || tab.line_drag.is_some() || tab.context.is_some() {
+    let document = &tab.document;
+    if document.trim.is_some() || document.line_drag.is_some() || document.context.is_some() {
         return None;
     }
-    let [x, y] = tab.gestures.hover_at?;
+    let [x, y] = document.gestures.hover_at?;
     let [wx, wy] = tab.editor.cursor_world;
     let text = format!("({}, {})", wx.round() as i32, wy.round() as i32);
     let at = Point::new(
@@ -216,7 +217,7 @@ fn coordinates(tab: &MapTab) -> Option<Element<'_, MapMessage>> {
 }
 
 fn line_choice(tab: &MapTab) -> Option<Element<'_, MapMessage>> {
-    let drag = tab.line_drag?;
+    let drag = tab.document.line_drag?;
     let choice = |name, extrude| {
         tool_button(label(name).boxed(), drag.extrude == extrude)
             .width(Length::Fill)
@@ -254,8 +255,8 @@ fn trim_field<'a>(
 
 /// The open fillet or chamfer panel, floated modally over the canvas by `layout`.
 pub(super) fn trim_panel(tab: &MapTab) -> Option<Element<'_, MapMessage>> {
-    let fields = &tab.trim_fields;
-    let mut rows = match tab.trim? {
+    let fields = &tab.document.trim_fields;
+    let mut rows = match tab.document.trim? {
         Trim::Fillet => vec![
             trim_field("Radius", RADIUS_FIELD, TrimField::Radius, &fields.radius),
             trim_field(

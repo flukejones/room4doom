@@ -10,8 +10,10 @@ pub mod preview;
 pub mod remap;
 pub mod sector;
 pub mod select;
+pub mod selection;
 pub mod snap_index;
 pub mod state;
+pub mod tool;
 pub mod transform;
 pub mod view;
 
@@ -26,14 +28,15 @@ use editor_core::{
     ArenaKey as _, EditorMap, LineFlags, LineKey, Name8, Sector, SectorKey, ThingFlags, VertKey,
 };
 
-use crate::boundary::{DrawShape, FlatSlot, SelectMode, Tool};
 use crate::defaults::{DEFAULT_THING_KIND, DEFAULT_THING_OPTIONS, DEFAULT_THINGS};
 use crate::level_editor::bvh::{MeshBvh, ThingLeaf};
+use crate::level_editor::selection::{SelItem, Selection};
 use crate::level_editor::snap_index::SnapIndex;
 use crate::level_editor::state::{
-    Damage, DragState, MapClipboard, Overlay, PolyChain, SectorFill, Selection, ShapeDraw,
+    Damage, DragState, FlatSlot, MapClipboard, Overlay, PolyChain, SectorFill, ShapeDraw,
     SkillFilter,
 };
+use crate::level_editor::tool::{DrawShape, SelectMode, Tool};
 use crate::level_editor::view::{PICK_RADIUS, vert_pair};
 use crate::render::editor_camera::EditorCamera;
 use crate::render::frame3d::Vert3D;
@@ -130,7 +133,7 @@ pub struct LevelEditorState {
     /// Panel-open sector; `None` hides the panel.
     pub current_sector: Option<SectorKey>,
     /// Picked floor/ceiling and the selected item that owns the height shortcut.
-    selected_surface: Option<(state::SelItem, SectorKey, FlatSlot)>,
+    selected_surface: Option<(SelItem, SectorKey, FlatSlot)>,
     pub draw_brush: DrawBrush,
     pub thing_template: ThingTemplate,
     pub sector_fill: SectorFill,

@@ -7,8 +7,8 @@ use editor_core::{
 };
 
 use super::{LevelEditorState, NEW_LINE_FLAGS, ON_SEGMENT_TOL_PX};
-use crate::boundary::DrawShape;
 use crate::level_editor::state::{Damage, Overlay, PolyChain, ShapeDraw};
+use crate::level_editor::tool::DrawShape;
 use crate::undo::EditAction;
 
 /// Click-on-chain-start/end radius (screen px); caller divides by zoom.

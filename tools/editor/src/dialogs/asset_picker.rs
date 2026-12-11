@@ -2,7 +2,7 @@
 
 pub(crate) mod actions;
 
-use iced::widget::image::FilterMethod;
+use iced::widget::image::{FilterMethod, Handle};
 use iced::widget::{self, Column, Image, Row, Widget as _, responsive, space, text};
 use iced::{ContentFit, Length};
 use ui_common::draft::Draft;
@@ -13,7 +13,6 @@ use ui_common::{Element, form};
 
 use super::{Control, Message as DialogMessage};
 use crate::app::session::Session;
-use crate::components::types::GfxEntry;
 use actions::TexBrowseTarget;
 
 pub(super) const FILTER: widget::Id = widget::Id::new("dialog-asset-filter");
@@ -26,6 +25,16 @@ pub(super) const TILE_ROW: f32 = TILE_HEIGHT + GAP;
 pub(crate) enum Message {
     Filter(String),
     Pick(usize),
+}
+
+/// One tile of an asset grid.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct GfxEntry {
+    pub(crate) name: String,
+    /// `None` for the "-" entry and for an asset that will not decode.
+    pub(crate) thumb: Option<Handle>,
+    pub(crate) tex_w: i32,
+    pub(crate) tex_h: i32,
 }
 
 pub(crate) struct AssetPickerDraft {
@@ -159,9 +168,9 @@ mod tests {
 
     use super::*;
     use crate::app::action::Action;
-    use crate::boundary::TexSlot;
     use crate::dialogs::DialogRequest;
     use crate::dialogs::tests::{Fixture, operations};
+    use crate::level_editor::state::TexSlot;
 
     #[test]
     fn native_asset_dialogs_fill_height_and_keep_wall_selection_visible() {

@@ -6,7 +6,6 @@ pub mod camera3d;
 pub mod editor_camera;
 pub mod frame;
 pub mod frame3d;
-pub mod input;
 pub(crate) mod paged;
 pub(crate) mod pipeline;
 pub(crate) mod scene;

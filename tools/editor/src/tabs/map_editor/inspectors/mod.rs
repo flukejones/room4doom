@@ -368,7 +368,7 @@ pub(super) fn update(
 
 /// Replace the shown `key` text as one undoable draft step.
 fn edit(tab: &mut MapTab, key: FieldKey, text: String) -> Damage {
-    tab.drafts.edit(&tab.editor, key, text);
+    tab.document.drafts.edit(&tab.editor, key, text);
     Damage::None
 }
 
@@ -377,16 +377,16 @@ fn history(tab: &mut MapTab, id: &widget::Id, step: Step) -> Damage {
     if *id == POLYGON_FIELD {
         match step {
             Step::Undo => {
-                tab.polygon.undo();
+                tab.document.polygon.undo();
             }
             Step::Redo => return Damage::None,
             Step::By(delta) => {
-                tab.polygon.step(delta);
+                tab.document.polygon.step(delta);
             }
         }
         tab.set_polygon();
     } else if let Some(which) = TrimField::from_id(id) {
-        let field = tab.trim_fields.field(which);
+        let field = tab.document.trim_fields.field(which);
         match step {
             Step::Undo => {
                 field.undo();
@@ -398,8 +398,8 @@ fn history(tab: &mut MapTab, id: &widget::Id, step: Step) -> Damage {
         }
     } else if let Some(key) = FieldKey::from_id(id) {
         match step {
-            Step::Undo => tab.drafts.undo(&tab.editor, key),
-            Step::Redo => tab.drafts.redo(&tab.editor, key),
+            Step::Undo => tab.document.drafts.undo(&tab.editor, key),
+            Step::Redo => tab.document.drafts.redo(&tab.editor, key),
             Step::By(_) => {}
         }
     }
@@ -450,7 +450,7 @@ fn missing<'a>(tab: &'a MapTab, session: &'a Session) -> Option<Element<'a, Mess
 }
 
 fn input<'a>(tab: &'a MapTab, owner: &Owner, key: FieldKey) -> Element<'a, Message> {
-    text_field(key.id(), "", tab.drafts.text(owner, key))
+    text_field(key.id(), "", tab.document.drafts.text(owner, key))
         .on_input(move |text| key.input(text))
         .on_submit(Message::Submit)
         .boxed()

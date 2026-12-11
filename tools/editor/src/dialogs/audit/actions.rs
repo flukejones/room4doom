@@ -6,9 +6,9 @@ use editor_core::{
 };
 
 use super::AuditDraft;
+use crate::level_editor::selection::SelItem;
 use crate::level_editor::state::Damage;
 use crate::level_editor::{HEAL_TOL, LevelEditorState};
-use crate::render::input::SelItem;
 use crate::render::view::WorldRect;
 
 /// The map element an audit row points at.

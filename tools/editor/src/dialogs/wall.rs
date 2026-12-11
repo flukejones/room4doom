@@ -19,11 +19,10 @@ use ui_common::{Element, form};
 use super::{Control, MAP_VALUES, Message as DialogMessage, asset_picker};
 use crate::app::action::Action;
 use crate::app::session::Session;
-use crate::boundary::TexSlot;
-use crate::components::types::GfxEntry;
 use crate::level_editor::LevelEditorState;
-use crate::level_editor::state::Damage;
+use crate::level_editor::state::{Damage, TexSlot};
 use actions::WallEditDraft;
+use asset_picker::GfxEntry;
 
 const FIELDS: [WallField; 4] = [
     WallField::OffsetX,

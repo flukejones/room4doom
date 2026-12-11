@@ -7,7 +7,8 @@ use editor_core::{
 };
 
 use super::LevelEditorState;
-use crate::level_editor::state::{Damage, MapClipboard, SelItem};
+use crate::level_editor::selection::SelItem;
+use crate::level_editor::state::{Damage, MapClipboard};
 use crate::undo::{EditAction, UndoStack};
 
 impl LevelEditorState {

@@ -6,8 +6,8 @@ use ui_common::widgets::button;
 use ui_common::{Element, form};
 
 use super::{DrawField, FieldKey, INLINE_SPACING, Message, Owner, input};
-use crate::boundary::Tool;
 use crate::dialogs::asset_picker::actions::TexBrowseTarget;
+use crate::level_editor::tool::Tool;
 use crate::tabs::map_editor::MapTab;
 
 /// Label, field and, for a texture, the browse button's label and picker target.

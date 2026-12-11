@@ -96,7 +96,7 @@ pub(super) fn pointer(
     } = event;
     #[cfg(target_os = "macos")]
     if kind != PointerKind::Leave {
-        tab.gestures.at = pos;
+        tab.document.gestures.at = pos;
     }
     match kind {
         PointerKind::Press(button) => press(tab, session, colours, button, pos, modifiers),
@@ -107,7 +107,7 @@ pub(super) fn pointer(
             pixels,
         } => wheel(tab, session, colours, delta, pixels, pos, modifiers),
         PointerKind::Leave => {
-            tab.gestures.hover_at = None;
+            tab.document.gestures.hover_at = None;
             Action::None
         }
     }
@@ -123,11 +123,15 @@ fn press(
 ) -> Action {
     tab.dismiss();
     tab.commit_draft(session, colours);
-    if tab.line_drag.is_some() {
+    if tab.document.line_drag.is_some() {
         return Action::None;
     }
-    let pressed = Click::new(Point::new(pos[0], pos[1]), button, tab.gestures.last_click);
-    tab.gestures.last_click = Some(pressed);
+    let pressed = Click::new(
+        Point::new(pos[0], pos[1]),
+        button,
+        tab.document.gestures.last_click,
+    );
+    tab.document.gestures.last_click = Some(pressed);
     if button == mouse::Button::Left && pressed.kind() == click::Kind::Double {
         let [x, y] = pos;
         return tab.dispatch(session, colours, &[MapCommand::DoubleClicked(x, y)]);
@@ -144,7 +148,7 @@ fn press(
         mouse::Button::Left => GestureKind::Edit,
         _ => return Action::None,
     };
-    tab.gestures.active = Some(Gesture {
+    tab.document.gestures.active = Some(Gesture {
         kind,
         start: pos,
         last: pos,
@@ -155,16 +159,16 @@ fn press(
 }
 
 fn moved(tab: &mut MapTab, session: &mut Session, colours: &CanvasColors, pos: [f32; 2]) -> Action {
-    if tab.trim.is_some() {
+    if tab.document.trim.is_some() {
         return Action::None;
     }
     let [x, y] = pos;
-    let Some(mut gesture) = tab.gestures.active else {
-        if tab.gestures.hover_at == Some(pos) {
+    let Some(mut gesture) = tab.document.gestures.active else {
+        if tab.document.gestures.hover_at == Some(pos) {
             return Action::None;
         }
-        tab.gestures.hover_at = Some(pos);
-        tab.gestures.scroll_orbit = false;
+        tab.document.gestures.hover_at = Some(pos);
+        tab.document.gestures.scroll_orbit = false;
         return tab.dispatch(session, colours, &[MapCommand::Hover(x, y)]);
     };
     let [dx, dy] = [x - gesture.last[0], y - gesture.last[1]];
@@ -187,10 +191,10 @@ fn moved(tab: &mut MapTab, session: &mut Session, colours: &CanvasColors, pos: [
         }
     };
     gesture.last = pos;
-    tab.gestures.active = Some(gesture);
+    tab.document.gestures.active = Some(gesture);
     let [width, height] = tab.editor.camera.viewport();
     let inside = (0. ..width).contains(&x) && (0. ..height).contains(&y);
-    tab.gestures.hover_at = inside.then_some(pos);
+    tab.document.gestures.hover_at = inside.then_some(pos);
     action
 }
 
@@ -200,11 +204,11 @@ fn release(
     colours: &CanvasColors,
     pos: [f32; 2],
 ) -> Action {
-    if tab.trim.is_some() {
+    if tab.document.trim.is_some() {
         tab.cancel_gesture();
         return Action::None;
     }
-    let Some(gesture) = tab.gestures.active.take() else {
+    let Some(gesture) = tab.document.gestures.active.take() else {
         return Action::None;
     };
     if gesture.kind != GestureKind::Edit {
@@ -228,7 +232,7 @@ fn wheel(
     pos: [f32; 2],
     modifiers: keyboard::Modifiers,
 ) -> Action {
-    if tab.trim.is_some() {
+    if tab.document.trim.is_some() {
         return Action::None;
     }
     let scale = if pixels { 1. } else { LINE_WHEEL_PX };
@@ -236,12 +240,12 @@ fn wheel(
     let [x, y] = pos;
     if modifiers.shift() {
         let orbit = MapCommand::Orbit(dx, dy);
-        if mem::replace(&mut tab.gestures.scroll_orbit, true) {
+        if mem::replace(&mut tab.document.gestures.scroll_orbit, true) {
             return tab.dispatch(session, colours, &[orbit]);
         }
         return tab.dispatch(session, colours, &[MapCommand::OrbitStart(x, y), orbit]);
     }
-    tab.gestures.scroll_orbit = false;
+    tab.document.gestures.scroll_orbit = false;
     let command = if modifiers.control() || !pixels {
         MapCommand::ZoomAt(dy, x, y)
     } else {
@@ -255,6 +259,6 @@ fn wheel(
 pub(super) fn pinch(tab: &mut MapTab, session: &mut Session, colours: &CanvasColors, delta: f32) {
     let damage = tab
         .editor
-        .handle_pinch((1. + delta).max(PINCH_MIN), tab.gestures.at);
+        .handle_pinch((1. + delta).max(PINCH_MIN), tab.document.gestures.at);
     tab.apply(session, colours, damage);
 }

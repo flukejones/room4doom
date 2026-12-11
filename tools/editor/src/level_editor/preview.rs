@@ -2,8 +2,8 @@
 
 use editor_core::{EditorMap, LineDef, Sector, SideDef};
 
-use crate::boundary::TexSlot;
 use crate::gfx::WallBand;
+use crate::level_editor::state::TexSlot;
 
 /// Wall bands for one side, cropped to the textured range top to bottom; `None` if none textured.
 pub(crate) fn side_bands(

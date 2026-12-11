@@ -12,11 +12,11 @@ use iced::widget::shader::{Pipeline, Primitive, Viewport};
 use iced::{Rectangle, Size, wgpu};
 
 use crate::assets::MISSING_PATCH_RGBA;
+use crate::level_editor::state::SectorFill;
 use crate::render::atlas::AtlasData;
 use crate::render::camera3d::Mat4;
 use crate::render::frame::{FLAT_TILE_MISSING, rgba_f32};
 use crate::render::frame3d::{SURFACE_CEIL, SURFACE_FLOOR, SURFACE_WALL_MASKED, Vert3D};
-use crate::render::input::SectorFill;
 use crate::render::paged::{PAGE_LEN, PagedVec};
 use crate::render::scene::{
     CanvasOwner, FrameUniforms, LineInst, MapScene, MarkerInst, Sector3D, SectorAttr, ThingInst,
@@ -1532,13 +1532,14 @@ mod tests {
     use crate::app::preferences::EditorPreferences;
     use crate::app::session::Session;
     use crate::assets::EditorAssets;
+    use crate::level_editor::selection::Selection;
     use crate::level_editor::state::Damage;
+    use crate::level_editor::state::Overlay;
     use crate::level_editor::{LevelEditorState, default_sector};
     use crate::render::cache::{MapLinks, MapRender};
     use crate::render::editor_camera::CameraMode;
     use crate::render::frame::{self, FrameInput, WireKey};
     use crate::render::frame3d::SurfaceKey;
-    use crate::render::input::{Overlay, Selection};
     use crate::render::paged::next_revision;
     use crate::render::scene::GridStyle;
     use crate::render::spans::SpanTable;

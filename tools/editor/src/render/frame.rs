@@ -9,12 +9,13 @@ use editor_core::{
 };
 use ui_common::appearance::CanvasColors;
 
+use crate::level_editor::selection::{SelItem, Selection};
+use crate::level_editor::state::{Overlay, SectorFill};
 use crate::level_editor::transform::TransformHandles;
 use crate::render::atlas::AtlasMaps;
 use crate::render::cache::MapLinks;
 use crate::render::editor_camera::CameraMode;
 use crate::render::frame3d::{SurfaceKey, build_surface, wall_bands};
-use crate::render::input::{Overlay, SectorFill, SelItem, Selection};
 use crate::render::paged::PagedVec;
 use crate::render::scene::{
     GridStyle, LineInst, MapScene, MarkerInst, Sector3D, SectorAttr, ThingInst,

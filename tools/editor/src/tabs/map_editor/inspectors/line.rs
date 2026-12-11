@@ -10,8 +10,8 @@ use ui_common::{Element, form};
 
 use super::actions::{common_flag, lines};
 use super::{Choice, FieldKey, INLINE_SPACING, Message, Owner, SideField, browsed, input};
-use crate::boundary::TexSlot;
 use crate::dialogs::asset_picker::actions::TexBrowseTarget;
+use crate::level_editor::state::TexSlot;
 use crate::tabs::map_editor::MapTab;
 
 const FLAGS: [(&str, LineFlags); 8] = [
@@ -53,6 +53,7 @@ pub(super) fn view(tab: &MapTab) -> Option<Element<'_, Message>> {
     .vertical_spacing(INLINE_SPACING);
     let specials = tab.models.line_specials.as_slice();
     let special = tab
+        .document
         .drafts
         .text(&owner, FieldKey::LineSpecial)
         .trim()

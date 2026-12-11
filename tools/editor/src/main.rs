@@ -2,9 +2,7 @@
 
 mod app;
 mod assets;
-mod boundary;
 mod bsp_anim;
-mod components;
 mod defaults;
 mod dialogs;
 mod gfx;

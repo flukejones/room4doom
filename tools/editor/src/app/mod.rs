@@ -969,10 +969,9 @@ mod tests {
 
     use super::*;
     use crate::assets::EditorAssets;
-    use crate::components::types::SectorFill;
     use crate::dialogs::tests::{one_sided_line, x_offset};
-    use crate::level_editor::state::{Damage, DragState};
-    use crate::render::input::SelItem;
+    use crate::level_editor::selection::SelItem;
+    use crate::level_editor::state::{Damage, DragState, SectorFill};
     use crate::tabs::map_editor::inspectors;
 
     fn select_line(app: &mut EditorApp) -> LineKey {
@@ -1687,7 +1686,7 @@ mod tests {
             document: stale,
             result: Ok(stale_events),
         }));
-        assert!(app.map.bsp_anim.is_none());
+        assert!(app.map.document.bsp_anim.is_none());
 
         let current = app.session.document_generation;
         let events = trace(&app);
@@ -1696,7 +1695,7 @@ mod tests {
             result: Ok(events),
         }));
         assert!(
-            app.map.bsp_anim.is_some(),
+            app.map.document.bsp_anim.is_some(),
             "the open document's trace plays"
         );
     }
@@ -1813,7 +1812,7 @@ mod tests {
         let _ = app.update(Message::Map(map_editor::Message::Command(
             MapCommand::FillChanged(SectorFill::Texture),
         )));
-        let markers = app.map.render.scene.verts.pages().to_vec();
+        let markers = app.map.document.render.scene.verts.pages().to_vec();
         assert!(!markers.is_empty(), "E1M1 synced its vertex markers");
         let assets_now =
             |app: &EditorApp| app.session.assets.as_ref().map(EditorAssets::generation);
@@ -1826,16 +1825,16 @@ mod tests {
         };
         let _ = app.update(Message::Textures(nudge));
         assert!(
-            app.map.render.last_asset_gen != assets_now(&app),
+            app.map.document.render.last_asset_gen != assets_now(&app),
             "the hidden map leaves the edited assets for later"
         );
 
         let _ = app.update(Message::SelectTab(Tab::Map));
         assert!(
-            app.map.render.last_asset_gen == assets_now(&app),
+            app.map.document.render.last_asset_gen == assets_now(&app),
             "showing the map reconciles the edited assets"
         );
-        let kept = app.map.render.scene.verts.pages();
+        let kept = app.map.document.render.scene.verts.pages();
         assert!(
             markers.len() == kept.len()
                 && markers

@@ -1,10 +1,86 @@
 //! Editing values shared by map operations, picking and rendering.
 
-pub use crate::boundary::SkillFilter;
-use crate::boundary::{DrawShape, SelectMode};
-pub use crate::render::input::{Overlay, SectorFill, SelItem, Selection};
-use editor_core::{EditorMap, LineKey, Sector, ThingKey, VertKey};
 use std::collections::HashSet;
+
+use editor_core::{EditorMap, LineKey, Sector, ThingFlags, ThingKey, VertKey};
+
+use crate::level_editor::tool::{DrawShape, SelectMode};
+
+/// Canvas thing filter by difficulty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SkillFilter {
+    #[default]
+    All,
+    Easy,
+    Normal,
+    Hard,
+}
+
+/// How sector interiors paint on the canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SectorFill {
+    #[default]
+    None,
+    Colour,
+    Texture,
+}
+
+/// A wall texture slot of a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TexSlot {
+    FrontTop,
+    FrontMid,
+    FrontBottom,
+    BackTop,
+    BackMid,
+    BackBottom,
+}
+
+/// A flat slot of a sector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlatSlot {
+    Floor,
+    Ceil,
+}
+
+/// Transient edit preview (world coords) drawn on the GPU overlay layer.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Overlay {
+    #[default]
+    None,
+    Rubber {
+        a: [f32; 2],
+        b: [f32; 2],
+    },
+    /// A closed shape preview (rect/triangle/N-gon), vertices in world coords.
+    Poly {
+        pts: Vec<[f32; 2]>,
+        z: i32,
+    },
+    /// Open polyline plus optional rubber segment to cursor.
+    Chain {
+        pts: Vec<[f32; 2]>,
+        rubber: Option<[f32; 2]>,
+        z: i32,
+    },
+    /// Selection move preview at delta-offset positions (map unmutated until release).
+    Move {
+        segments: Vec<[[f32; 3]; 2]>,
+        points: Vec<[f32; 3]>,
+    },
+}
+
+impl SkillFilter {
+    pub fn allows(self, options: ThingFlags) -> bool {
+        let bit = match self {
+            Self::All => return true,
+            Self::Easy => ThingFlags::EASY,
+            Self::Normal => ThingFlags::NORMAL,
+            Self::Hard => ThingFlags::HARD,
+        };
+        options.contains(bit)
+    }
+}
 
 /// Map clipboard: `fragment` = self-contained geometry, `anchor` = min-corner for paste offset, `sectors` = copied sector records applied on paste.
 #[derive(Debug, Default, PartialEq)]

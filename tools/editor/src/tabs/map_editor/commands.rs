@@ -6,12 +6,11 @@ use crate::app::action::Action;
 use crate::app::commands::AppCommand;
 use crate::app::project::save_prefs_now;
 use crate::app::session::Session;
-use crate::boundary::{SelectMode, Tool};
 use crate::bsp_anim;
-use crate::components::types::{SectorFill as UiSectorFill, SkillFilter, ToolKind};
 use crate::dialogs::DialogRequest;
 use crate::level_editor::pick3d::PickKind;
-use crate::level_editor::state::{Damage, SectorFill};
+use crate::level_editor::state::{Damage, SectorFill, SkillFilter};
+use crate::level_editor::tool::{SelectMode, Tool};
 use crate::render::camera3d::Projection;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,8 +66,8 @@ pub(crate) enum MapCommand {
     CancelOrClear,
     CommitOrClear,
     ResetView,
-    ToolChanged(ToolKind),
-    FillChanged(UiSectorFill),
+    ToolChanged(Tool),
+    FillChanged(SectorFill),
     ZoomSelected(f32),
     GridSelected(i32),
     SnapToggled,
@@ -93,8 +92,8 @@ impl MapTab {
         let mut action = Action::None;
         let damage = match command {
             MapCommand::ToolClick(x, y, toggle) => {
-                if self.bsp_anim.is_some() {
-                    bsp_anim::clear(&mut self.bsp_anim, &mut self.render);
+                if self.document.bsp_anim.is_some() {
+                    bsp_anim::clear(&mut self.document.bsp_anim, &mut self.document.render);
                     Damage::Repaint
                 } else {
                     let damage = self.editor.tool_click([x, y], toggle);
@@ -114,7 +113,7 @@ impl MapTab {
             MapCommand::ToolDragEnd(x, y) => {
                 let damage = self.editor.end_drag([x, y]);
                 if self.editor.line_drag_pending().is_some() {
-                    self.line_drag = Some(LineDrag {
+                    self.document.line_drag = Some(LineDrag {
                         at: [x, y],
                         extrude: false,
                     });
@@ -122,15 +121,15 @@ impl MapTab {
                 damage
             }
             MapCommand::LineDragMove => {
-                self.line_drag = None;
+                self.document.line_drag = None;
                 self.editor.commit_pending_move()
             }
             MapCommand::LineDragExtrude => {
-                self.line_drag = None;
+                self.document.line_drag = None;
                 self.editor.commit_pending_extrude()
             }
             MapCommand::LineDragCancel => {
-                self.line_drag = None;
+                self.document.line_drag = None;
                 self.editor.cancel_pending_drag()
             }
             MapCommand::Fillet(radius, segments) => self
@@ -229,8 +228,8 @@ impl MapTab {
             MapCommand::ZoomIn => self.editor.zoom_in(),
             MapCommand::ZoomOut => self.editor.zoom_out(),
             MapCommand::CancelOrClear | MapCommand::CommitOrClear => {
-                let dismissed_bsp = self.bsp_anim.is_some();
-                bsp_anim::clear(&mut self.bsp_anim, &mut self.render);
+                let dismissed_bsp = self.document.bsp_anim.is_some();
+                bsp_anim::clear(&mut self.document.bsp_anim, &mut self.document.render);
                 let damage = if command == MapCommand::CancelOrClear {
                     if self.editor.drawing_active() {
                         self.editor.discard_gesture()
@@ -250,22 +249,16 @@ impl MapTab {
             }
             MapCommand::ResetView => self.editor.reset_view_top_down(),
             MapCommand::ToolChanged(tool) => {
-                self.editor.set_tool(tool.into());
+                self.editor.set_tool(tool);
                 match tool {
-                    ToolKind::Select
-                    | ToolKind::SelectVertex
-                    | ToolKind::SelectLine
-                    | ToolKind::SelectThing
-                    | ToolKind::SelectSector => self.last_select = tool,
-                    ToolKind::Line | ToolKind::Rect | ToolKind::Triangle | ToolKind::Ngon => {
-                        self.last_shape = tool;
-                    }
-                    ToolKind::Thing | ToolKind::Sector | ToolKind::Launch => {}
+                    Tool::Select(mode) => self.last_select = mode,
+                    Tool::Draw(shape) => self.last_shape = shape,
+                    Tool::Thing | Tool::Sector | Tool::Launch => {}
                 }
                 Damage::Repaint
             }
             MapCommand::FillChanged(fill) => {
-                self.editor.sector_fill = SectorFill::from(fill);
+                self.editor.sector_fill = fill;
                 Damage::Edited
             }
             MapCommand::ZoomSelected(level) => {
@@ -292,7 +285,7 @@ impl MapTab {
             MapCommand::HighlightUnenclosedToggled => self
                 .editor
                 .set_highlight_unenclosed(!self.editor.highlight_unenclosed),
-            MapCommand::ThingsSelected(filter) => self.editor.set_skill_filter(filter.into()),
+            MapCommand::ThingsSelected(filter) => self.editor.set_skill_filter(filter),
         };
         if matches!(
             command,

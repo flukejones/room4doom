@@ -7,9 +7,9 @@ use ui_common::metrics::GAP;
 use ui_common::widgets::{button, framed, label, pick_list, tool_button};
 
 use super::{MapCommand, MapTab, Message, inspectors};
-use crate::components::types::SkillFilter;
 use crate::dialogs::asset_picker::actions::TexBrowseTarget;
 use crate::level_editor::GRID_STEPS;
+use crate::level_editor::state::SkillFilter;
 
 /// Zoom presets; zero frames the whole map.
 const ZOOM_LEVELS: [(&str, f32); 7] = [
@@ -73,7 +73,7 @@ pub(super) fn view(tab: &MapTab) -> Element<'_, Message> {
     .align_y(Vertical::Center);
     let skills = pick_list(
         SKILLS,
-        Some(SkillFilter::from(editor.skill_filter)),
+        Some(editor.skill_filter),
         |filter: &SkillFilter| skill_label(*filter).to_owned(),
         |filter| Message::Command(MapCommand::ThingsSelected(filter)),
     );

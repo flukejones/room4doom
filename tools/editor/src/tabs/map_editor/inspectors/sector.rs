@@ -8,8 +8,8 @@ use ui_common::{Element, form};
 
 use super::actions::sector;
 use super::{Choice, FieldKey, Message, SectorField, browsed, input};
-use crate::boundary::FlatSlot;
 use crate::dialogs::asset_picker::actions::TexBrowseTarget;
+use crate::level_editor::state::FlatSlot;
 use crate::tabs::map_editor::MapTab;
 
 const NUMBERS: [(&str, SectorField); 5] = [
@@ -36,6 +36,7 @@ pub(super) fn view(tab: &MapTab) -> Option<Element<'_, Message>> {
     );
     let specials = tab.models.sector_specials.as_slice();
     let special = tab
+        .document
         .drafts
         .text(&owner, FieldKey::Sector(SectorField::Special))
         .trim()

@@ -38,7 +38,7 @@ fn canvas<'a>(
         Anchor::TopRight(overlays::TRIM_INSET),
         Message::HoverCard(overlays::Message::TrimCancel),
     );
-    let (at, entries) = match &tab.context {
+    let (at, entries) = match &tab.document.context {
         Some((at, entries)) => (Some(*at), entries.as_slice()),
         None => (None, &[][..]),
     };

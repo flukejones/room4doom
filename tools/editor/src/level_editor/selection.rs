@@ -1,4 +1,4 @@
-//! Render-input value types: selection, fill mode, edit overlay.
+//! The selected map elements, by stable arena key.
 
 use editor_core::{LineKey, SectorKey, ThingKey, VertKey};
 
@@ -81,40 +81,4 @@ impl Selection {
             self.revision += 1;
         }
     }
-}
-
-/// How sector interiors paint on the canvas.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum SectorFill {
-    #[default]
-    None,
-    Colour,
-    Texture,
-}
-
-/// Transient edit preview (world coords) drawn on the GPU overlay layer.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub enum Overlay {
-    #[default]
-    None,
-    Rubber {
-        a: [f32; 2],
-        b: [f32; 2],
-    },
-    /// A closed shape preview (rect/triangle/N-gon), vertices in world coords.
-    Poly {
-        pts: Vec<[f32; 2]>,
-        z: i32,
-    },
-    /// Open polyline plus optional rubber segment to cursor.
-    Chain {
-        pts: Vec<[f32; 2]>,
-        rubber: Option<[f32; 2]>,
-        z: i32,
-    },
-    /// Selection move preview at delta-offset positions (map unmutated until release).
-    Move {
-        segments: Vec<[[f32; 3]; 2]>,
-        points: Vec<[f32; 3]>,
-    },
 }

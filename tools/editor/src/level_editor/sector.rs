@@ -8,9 +8,10 @@ use editor_core::{
 
 use super::LevelEditorState;
 use super::pick3d::pick_mesh;
-use crate::boundary::{FlatSlot, Tool};
 use crate::level_editor::draw::default_sector;
-use crate::level_editor::state::{Damage, SelItem};
+use crate::level_editor::selection::SelItem;
+use crate::level_editor::state::{Damage, FlatSlot};
+use crate::level_editor::tool::Tool;
 use crate::render::frame3d::{NO_VERT, SURFACE_FLOOR, Vert3D};
 use crate::render::paged::PagedVec;
 use crate::undo::EditAction;

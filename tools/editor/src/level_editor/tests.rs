@@ -11,7 +11,8 @@ use ui_common::appearance::CanvasColors;
 
 use crate::app::{preferences::EditorPreferences, session::Session};
 use crate::level_editor::draw::default_sector;
-use crate::level_editor::state::{Damage, SelItem};
+use crate::level_editor::selection::SelItem;
+use crate::level_editor::state::Damage;
 use crate::render::frame::build_preview;
 use crate::tabs::map_editor::{self, MapCommand, MapTab};
 

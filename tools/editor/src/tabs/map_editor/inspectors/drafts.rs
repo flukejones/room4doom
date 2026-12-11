@@ -8,7 +8,7 @@ use ui_common::draft::Draft;
 
 use super::actions::{fields, owner};
 use super::{FieldKey, Owner};
-use crate::boundary::Tool;
+use crate::level_editor::tool::Tool;
 use crate::level_editor::{LevelEditorState, ThingTemplate};
 
 /// What decides the shown fields: selection revision, current sector, tool and placement template.
@@ -119,9 +119,5 @@ impl Drafts {
             .flatten()
             .map(|(key, draft)| (key, draft.text().to_owned()))
             .collect()
-    }
-
-    pub(crate) fn clear(&mut self) {
-        *self = Self::default();
     }
 }

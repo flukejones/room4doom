@@ -14,11 +14,10 @@ use ui_common::{Element, form};
 use super::{Control, MAP_VALUES, Message as DialogMessage, asset_picker};
 use crate::app::action::Action;
 use crate::app::session::Session;
-use crate::boundary::FlatSlot;
-use crate::components::types::GfxEntry;
 use crate::level_editor::LevelEditorState;
-use crate::level_editor::state::Damage;
+use crate::level_editor::state::{Damage, FlatSlot};
 use actions::SectorEditDraft;
+use asset_picker::GfxEntry;
 
 const SLOTS: [FlatSlot; 2] = [FlatSlot::Ceil, FlatSlot::Floor];
 /// Wide enough for a height field beside its label.

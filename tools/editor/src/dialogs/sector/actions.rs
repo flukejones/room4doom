@@ -6,12 +6,11 @@ use ui_common::draft::NumberField;
 use super::{SLOTS, SectorDraft};
 use crate::app::session::Session;
 use crate::assets::FLAT_SIDE;
-use crate::boundary::FlatSlot;
 use crate::dialogs::MAP_VALUES;
 use crate::dialogs::asset_picker::actions::{entry_index, flat_entries};
 use crate::gfx::render_flat_square;
 use crate::level_editor::LevelEditorState;
-use crate::level_editor::state::Damage;
+use crate::level_editor::state::{Damage, FlatSlot};
 use crate::undo::EditAction;
 
 pub(crate) struct SectorEditDraft {

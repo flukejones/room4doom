@@ -8,7 +8,8 @@ use editor_core::{LineKey, SectorKey, ThingKey, VertKey, move_vertices};
 
 use super::{LevelEditorState, ON_SEGMENT_TOL_PX};
 use crate::level_editor::draw::default_sector;
-use crate::level_editor::state::{Damage, DragState, Overlay, SelItem};
+use crate::level_editor::selection::SelItem;
+use crate::level_editor::state::{Damage, DragState, Overlay};
 use crate::render::view::snap;
 use crate::undo::EditAction;
 

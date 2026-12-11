@@ -8,11 +8,11 @@ use iced::widget::image::Handle;
 use super::MapTab;
 use crate::app::preferences::PreviewMode;
 use crate::app::session::Session;
-use crate::boundary::{SelectMode, Tool};
 use crate::gfx::{WallBand, render_flat_square, render_wall};
 use crate::level_editor::pick3d::PickKind;
 use crate::level_editor::preview::side_bands;
 use crate::level_editor::state::{DragState, SectorFill};
+use crate::level_editor::tool::{SelectMode, Tool};
 
 const CURSOR_OFFSET: f32 = 18.;
 const MIN_SECTOR_SIDE: f32 = 32.;
@@ -64,8 +64,8 @@ fn hoverable(tab: &mut MapTab) -> bool {
         && editor.drag == DragState::None
         && editor.map.is_some();
     if !ok {
-        tab.hover = Hover::default();
-        tab.hover_deadline = None;
+        tab.document.hover = Hover::default();
+        tab.document.hover_deadline = None;
     }
     ok
 }
@@ -79,19 +79,19 @@ fn probe_target(tab: &mut MapTab, pos: [f32; 2]) -> bool {
         }
         _ => (None, None),
     };
-    let changed = line != tab.hover.line || sector != tab.hover.sector;
-    tab.hover.line = line;
-    tab.hover.sector = sector;
+    let changed = line != tab.document.hover.line || sector != tab.document.hover.sector;
+    tab.document.hover.line = line;
+    tab.document.hover.sector = sector;
     changed
 }
 
 fn follow_cursor(tab: &mut MapTab, pos: [f32; 2]) {
-    tab.hover.at = [pos[0] + CURSOR_OFFSET, pos[1] + CURSOR_OFFSET];
+    tab.document.hover.at = [pos[0] + CURSOR_OFFSET, pos[1] + CURSOR_OFFSET];
 }
 
 pub(super) fn reset(tab: &mut MapTab) {
-    tab.hover = Hover::default();
-    tab.hover_deadline = None;
+    tab.document.hover = Hover::default();
+    tab.document.hover_deadline = None;
 }
 
 pub(super) fn handle_hover(tab: &mut MapTab, session: &mut Session, pos: [f32; 2]) {
@@ -109,9 +109,9 @@ pub(super) fn handle_hover(tab: &mut MapTab, session: &mut Session, pos: [f32; 2
             let changed = probe_target(tab, pos);
             follow_cursor(tab, pos);
             if changed {
-                tab.hover.card = None;
+                tab.document.hover.card = None;
                 let delay = f64::from(session.prefs.preview_hover_delay_ms.max(0.)) / 1000.;
-                tab.hover_deadline = Some(Instant::now() + Duration::from_secs_f64(delay));
+                tab.document.hover_deadline = Some(Instant::now() + Duration::from_secs_f64(delay));
             }
         }
     }
@@ -127,15 +127,19 @@ pub(super) fn handle_pick(tab: &mut MapTab, session: &mut Session, pos: [f32; 2]
 }
 
 pub(super) fn tick(tab: &mut MapTab, session: &mut Session, now: Instant) {
-    if tab.hover_deadline.is_none_or(|deadline| now < deadline) {
+    if tab
+        .document
+        .hover_deadline
+        .is_none_or(|deadline| now < deadline)
+    {
         return;
     }
-    tab.hover_deadline = None;
+    tab.document.hover_deadline = None;
     rebuild(tab, session);
 }
 
 fn rebuild(tab: &mut MapTab, session: &mut Session) {
-    tab.hover.card = match tab.hover.line {
+    tab.document.hover.card = match tab.document.hover.line {
         Some(line) => wall_card(tab, session, line),
         None => sector_card(tab, session),
     };
@@ -199,7 +203,12 @@ fn wall_card(tab: &MapTab, session: &mut Session, key: LineKey) -> Option<Card> 
     reason = "a positive logical side becomes a physical texture size"
 )]
 fn sector_card(tab: &MapTab, session: &mut Session) -> Option<Card> {
-    let sector = *tab.editor.map.as_ref()?.sectors.get(tab.hover.sector?)?;
+    let sector = *tab
+        .editor
+        .map
+        .as_ref()?
+        .sectors
+        .get(tab.document.hover.sector?)?;
     let prefs = &session.prefs;
     let side = prefs
         .wall_preview_max_w

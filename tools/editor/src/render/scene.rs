@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::level_editor::state::SectorFill;
 use crate::render::atlas::AtlasData;
 use crate::render::camera3d::Camera;
 use crate::render::frame3d::Vert3D;
-use crate::render::input::SectorFill;
 use crate::render::paged::{PagedVec, next_revision};
 
 /// Monotonic canvas id source.

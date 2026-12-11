@@ -5,7 +5,7 @@ use ui_common::appearance::CanvasColors;
 
 use super::gesture::{PointerEvent, PointerKind};
 use super::{MapTab, Message};
-use crate::boundary::Tool;
+use crate::level_editor::tool::Tool;
 use crate::render::pipeline::MapPrimitive;
 use crate::render::sync::frame_uniforms;
 
@@ -157,8 +157,8 @@ impl shader::Program<Message> for MapCanvas<'_> {
 
     fn draw(&self, _: &CanvasState, _: mouse::Cursor, _: Rectangle) -> MapPrimitive {
         MapPrimitive {
-            owner: self.tab.owner.clone(),
-            scene: self.tab.render.scene.clone(),
+            owner: self.tab.document.owner.clone(),
+            scene: self.tab.document.render.scene.clone(),
             frame: frame_uniforms(&self.tab.editor, &self.colours),
         }
     }
@@ -169,7 +169,7 @@ impl shader::Program<Message> for MapCanvas<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if state.pressed.is_some() && self.tab.gestures.grabbing() {
+        if state.pressed.is_some() && self.tab.document.gestures.grabbing() {
             return mouse::Interaction::Grabbing;
         }
         if !cursor.is_over(bounds) {

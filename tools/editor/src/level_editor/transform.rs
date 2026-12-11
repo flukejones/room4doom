@@ -7,8 +7,9 @@ use editor_core::geom::{derive_thing_heights, resolve_vertex_moves};
 use editor_core::{Axis, LineKey, VertKey, mirror_fixup, move_vertices, transform_moves};
 
 use super::{LevelEditorState, ON_SEGMENT_TOL_PX, default_sector};
-use crate::boundary::Tool;
-use crate::level_editor::state::{Damage, DragState, Overlay, SelItem, TransformMode};
+use crate::level_editor::selection::SelItem;
+use crate::level_editor::state::{Damage, DragState, Overlay, TransformMode};
+use crate::level_editor::tool::Tool;
 use crate::undo::EditAction;
 
 /// Handle hit radius (screen px).

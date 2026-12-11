@@ -271,7 +271,13 @@ pub(crate) fn picked(
             // The scene catches up on asset edits only while the Map tab shows; the export reads it now.
             map.sync_assets(session, colours);
             started(
-                jobs::png(session, &map.editor, &map.render, scale.factor(), path),
+                jobs::png(
+                    session,
+                    &map.editor,
+                    &map.document.render,
+                    scale.factor(),
+                    path,
+                ),
                 "exporting png…",
             )
         }

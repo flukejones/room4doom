@@ -6,9 +6,10 @@ use super::inspectors::{FieldKey, SideField};
 use super::{MapCommand, MapTab, render_sync};
 use crate::app::preferences::{BspAnimPref, EditorPreferences};
 use crate::app::session::Session;
-use crate::boundary::{DrawShape, SelectMode, Tool};
 use crate::level_editor::LevelEditorState;
-use crate::level_editor::state::{Damage, Overlay, SectorFill, SelItem};
+use crate::level_editor::selection::SelItem;
+use crate::level_editor::state::{Damage, Overlay, SectorFill};
+use crate::level_editor::tool::{DrawShape, SelectMode, Tool};
 use crate::render::camera3d::Projection;
 
 const COLOURS: &CanvasColors = &CanvasColors::PRINT;
@@ -44,7 +45,7 @@ fn angled_line_choice_commits_the_preview_after_pointer_moves() {
                 MapCommand::ToolDrag(before_release[0], before_release[1]),
             );
             tab.run(&mut session, MapCommand::ToolDragEnd(to[0], to[1]));
-            assert!(tab.line_drag.is_some());
+            assert!(tab.document.line_drag.is_some());
             let Overlay::Move {
                 points,
                 ..
@@ -119,12 +120,15 @@ fn skipped_bsp_playback_keeps_animated_lights_ticking() {
         (BspAnimPref::Timed, Vec::new()),
     ] {
         let (mut session, mut tab) = animated_map(mode);
-        let next_tick = tab.light_deadline.expect("animated lights scheduled");
-        let initial = tab.render.light_anim[0].current;
+        let next_tick = tab
+            .document
+            .light_deadline
+            .expect("animated lights scheduled");
+        let initial = tab.document.render.light_anim[0].current;
         render_sync::play_build(&mut tab, &session, COLOURS, events);
         render_sync::tick(&mut tab, &mut session, COLOURS, next_tick);
         assert_ne!(
-            tab.render.light_anim[0].current, initial,
+            tab.document.render.light_anim[0].current, initial,
             "skipped BSP playback must leave the next light tic active"
         );
     }
@@ -135,18 +139,22 @@ fn dismissing_bsp_overlay_repaints_and_resumes_animated_lights() {
     for command in [MapCommand::CancelOrClear, MapCommand::CommitOrClear] {
         let (mut session, mut tab) = animated_map(BspAnimPref::Instant);
         render_sync::play_build(&mut tab, &session, COLOURS, partition_events());
-        assert!(tab.bsp_anim.is_some(), "BSP overlay is displayed");
+        assert!(tab.document.bsp_anim.is_some(), "BSP overlay is displayed");
         let (damage, _) = tab.run(&mut session, command);
         assert_eq!(damage, Damage::Repaint, "dismissal must repaint the canvas");
         render_sync::apply_damage(&mut tab, &mut session, COLOURS, damage);
-        assert!(tab.bsp_anim.is_none(), "dismissal releases BSP replay");
+        assert!(
+            tab.document.bsp_anim.is_none(),
+            "dismissal releases BSP replay"
+        );
         let next_tick = tab
+            .document
             .light_deadline
             .expect("dismissal resumes animated lights");
-        let initial = tab.render.light_anim[0].current;
+        let initial = tab.document.render.light_anim[0].current;
         render_sync::tick(&mut tab, &mut session, COLOURS, next_tick);
         assert_ne!(
-            tab.render.light_anim[0].current, initial,
+            tab.document.render.light_anim[0].current, initial,
             "the resumed deadline advances lighting"
         );
     }
@@ -179,7 +187,9 @@ fn batch_line_edit_preserves_other_fields() {
         back: false,
         part: SideField::X,
     };
-    tab.drafts.edit(&tab.editor, offset, "37".to_owned());
+    tab.document
+        .drafts
+        .edit(&tab.editor, offset, "37".to_owned());
     tab.commit_draft(&mut session, COLOURS);
 
     let map = tab.editor.map.as_ref().expect("open map");

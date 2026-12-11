@@ -7,13 +7,12 @@ use ui_common::draft::NumberField;
 
 use super::{BandRect, FIELDS, WallDraft, WallField};
 use crate::app::session::Session;
-use crate::boundary::TexSlot;
 use crate::dialogs::MAP_VALUES;
 use crate::dialogs::asset_picker::actions::{entry_index, texture_entries};
 use crate::gfx::{WallBand, render_wall};
 use crate::level_editor::LevelEditorState;
 use crate::level_editor::preview::side_bands_tagged;
-use crate::level_editor::state::Damage;
+use crate::level_editor::state::{Damage, TexSlot};
 use crate::undo::EditAction;
 
 const NUDGE_STEP: i32 = 1;

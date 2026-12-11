@@ -5,10 +5,10 @@ use editor_core::{LineDef, LineFlags, LineKey, Name8, Sector, SideDef, Thing, Th
 use super::{
     DRAW_FIELDS, DrawField, FieldKey, Owner, SECTOR_FIELDS, SIDE_PARTS, SectorField, SideField,
 };
-use crate::boundary::{FlatSlot, TexSlot, Tool};
 use crate::dialogs::DialogRequest;
 use crate::dialogs::asset_picker::actions::TexBrowseTarget;
-use crate::level_editor::state::Damage;
+use crate::level_editor::state::{Damage, FlatSlot, TexSlot};
+use crate::level_editor::tool::Tool;
 use crate::level_editor::{DrawBrush, LevelEditorState, ThingTemplate, default_sector};
 use crate::tabs::map_editor::MapTab;
 
@@ -367,7 +367,7 @@ fn apply_things(tab: &mut MapTab, edit: &ThingEdit) -> Damage {
 pub(crate) fn commit(tab: &mut MapTab) -> Damage {
     let mut damage = Damage::None;
     if let Some((owner, _)) = lines(&tab.editor) {
-        let changed = tab.drafts.take_changed(&owner);
+        let changed = tab.document.drafts.take_changed(&owner);
         if !changed.is_empty() {
             let mut edit = LineEdit::default();
             for (key, text) in &changed {
@@ -378,7 +378,7 @@ pub(crate) fn commit(tab: &mut MapTab) -> Damage {
         }
     }
     if let Some((owner, _)) = things(&tab.editor) {
-        let changed = tab.drafts.take_changed(&owner);
+        let changed = tab.document.drafts.take_changed(&owner);
         if let Some((_, text)) = changed.iter().find(|(key, _)| *key == FieldKey::ThingAngle) {
             let edit = ThingEdit {
                 angle: number(text),
@@ -391,7 +391,7 @@ pub(crate) fn commit(tab: &mut MapTab) -> Damage {
         && let Some((owner, old)) = sector(&tab.editor)
     {
         let mut new = old;
-        for (field, text) in tab.drafts.take_changed(&owner) {
+        for (field, text) in tab.document.drafts.take_changed(&owner) {
             if let FieldKey::Sector(field) = field {
                 new = sector_with(new, field, &text);
             }
@@ -400,7 +400,7 @@ pub(crate) fn commit(tab: &mut MapTab) -> Damage {
             damage = damage.combine(tab.editor.apply_sector(key, new));
         }
     }
-    for (key, text) in tab.drafts.take_changed(&Owner::Brush) {
+    for (key, text) in tab.document.drafts.take_changed(&Owner::Brush) {
         if let FieldKey::Draw(field) = key {
             tab.editor.draw_brush = brush_with(tab.editor.draw_brush, field, &text);
         }
@@ -414,7 +414,7 @@ pub(super) fn new_sector(tab: &mut MapTab) -> Damage {
         return Damage::None;
     };
     let mut new = default_sector();
-    for (key, text) in tab.drafts.discard(&owner) {
+    for (key, text) in tab.document.drafts.discard(&owner) {
         if let FieldKey::Sector(field) = key {
             new = sector_with(new, field, &text);
         }
@@ -477,7 +477,7 @@ pub(crate) fn flat_key(slot: FlatSlot) -> FieldKey {
 /// The picker request for `target`, opened on the slot's current name.
 pub(super) fn asset_request(tab: &MapTab, target: TexBrowseTarget) -> DialogRequest {
     let shown = |key: FieldKey| {
-        owner(&tab.editor, key).map(|owner| tab.drafts.text(&owner, key).to_owned())
+        owner(&tab.editor, key).map(|owner| tab.document.drafts.text(&owner, key).to_owned())
     };
     let brush = &tab.editor.draw_brush;
     let current = match target {

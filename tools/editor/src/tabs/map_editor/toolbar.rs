@@ -16,29 +16,30 @@ use super::{INLINE_SPACING, MapCommand, MapTab, Message as MapMessage};
 use crate::app::action::Action;
 use crate::app::preferences::ToolbarPositionPref;
 use crate::app::session::Session;
-use crate::components::types::{SectorFill, ToolKind};
 use crate::dialogs::DialogRequest;
+use crate::level_editor::state::SectorFill;
+use crate::level_editor::tool::{DrawShape, SelectMode, Tool};
 use crate::render::camera3d::Projection;
 
 pub(super) const POLYGON_FIELD: widget::Id = widget::Id::new("map-polygon-sides");
 const ICON_SIZE: f32 = 14.;
 const VERTICAL_WIDTH: f32 = 176.;
-const SELECT_TOOLS: &[(&str, ToolKind)] = &[
-    ("Select", ToolKind::Select),
-    ("Select Vertex", ToolKind::SelectVertex),
-    ("Select Line", ToolKind::SelectLine),
-    ("Select Thing", ToolKind::SelectThing),
-    ("Select Sector", ToolKind::SelectSector),
+const SELECT_TOOLS: &[(&str, Tool)] = &[
+    ("Select", Tool::Select(SelectMode::All)),
+    ("Select Vertex", Tool::Select(SelectMode::Vertex)),
+    ("Select Line", Tool::Select(SelectMode::Line)),
+    ("Select Thing", Tool::Select(SelectMode::Thing)),
+    ("Select Sector", Tool::Select(SelectMode::Sector)),
 ];
-const DRAW_TOOLS: &[(&str, ToolKind)] = &[
-    ("Line", ToolKind::Line),
-    ("Rectangle", ToolKind::Rect),
-    ("Triangle", ToolKind::Triangle),
-    ("Polygon", ToolKind::Ngon),
+const DRAW_TOOLS: &[(&str, Tool)] = &[
+    ("Line", Tool::Draw(DrawShape::Line)),
+    ("Rectangle", Tool::Draw(DrawShape::Rect)),
+    ("Triangle", Tool::Draw(DrawShape::Triangle)),
+    ("Polygon", Tool::Draw(DrawShape::Ngon)),
 ];
-const PLACE_TOOLS: [(&str, ToolKind, Icon); 2] = [
-    ("Thing", ToolKind::Thing, Icon::Plus),
-    ("Sector", ToolKind::Sector, Icon::Box),
+const PLACE_TOOLS: [(&str, Tool, Icon); 2] = [
+    ("Thing", Tool::Thing, Icon::Plus),
+    ("Sector", Tool::Sector, Icon::Box),
 ];
 const FILLS: &[SectorFill] = &[SectorFill::None, SectorFill::Colour, SectorFill::Texture];
 
@@ -58,17 +59,17 @@ pub(super) fn update(
 ) -> Action {
     match message {
         Message::Polygon(text) => {
-            tab.polygon.input(text);
+            tab.document.polygon.input(text);
             tab.set_polygon();
             Action::None
         }
         Message::PolygonStep(delta) => {
-            tab.polygon.step(delta);
+            tab.document.polygon.step(delta);
             tab.set_polygon();
             Action::None
         }
         Message::PolygonSubmit => {
-            tab.polygon.commit();
+            tab.document.polygon.commit();
             tab.set_polygon();
             Action::None
         }
@@ -87,7 +88,7 @@ fn caption(name: &str, glyph: Icon) -> Element<'_, MapMessage> {
         .boxed()
 }
 
-fn tool(name: &str, kind: ToolKind, glyph: Icon, current: ToolKind) -> Element<'_, MapMessage> {
+fn tool(name: &str, kind: Tool, glyph: Icon, current: Tool) -> Element<'_, MapMessage> {
     tool_button(caption(name, glyph), kind == current)
         .on_press(MapMessage::Command(MapCommand::ToolChanged(kind)))
         .boxed()
@@ -95,16 +96,16 @@ fn tool(name: &str, kind: ToolKind, glyph: Icon, current: ToolKind) -> Element<'
 
 /// The tools of `group`, showing the active tool when it is one of them, else `last`.
 fn tool_group(
-    group: &'static [(&'static str, ToolKind)],
-    last: ToolKind,
-    current: ToolKind,
+    group: &'static [(&'static str, Tool)],
+    last: Tool,
+    current: Tool,
 ) -> Element<'static, MapMessage> {
     let active = group.iter().any(|&(_, kind)| kind == current);
     let shown = if active { current } else { last };
     tool_pick_list(
         group,
         group.iter().find(|&&(_, kind)| kind == shown),
-        |&(name, _): &(&str, ToolKind)| name.to_owned(),
+        |&(name, _): &(&str, Tool)| name.to_owned(),
         |(_, kind)| MapMessage::Command(MapCommand::ToolChanged(kind)),
         active,
     )
@@ -136,15 +137,15 @@ fn strip(items: Vec<Element<'_, MapMessage>>, vertical: bool) -> Element<'_, Map
 
 pub(super) fn view<'a>(tab: &'a MapTab, session: &Session) -> Element<'a, MapMessage> {
     let vertical = session.prefs.toolbar_position == ToolbarPositionPref::Left;
-    let current = ToolKind::from(tab.editor.tool);
+    let current = tab.editor.tool;
     let mut edit = vec![
         label("Edit").style(text::secondary).boxed(),
-        tool_group(DRAW_TOOLS, tab.last_shape, current),
+        tool_group(DRAW_TOOLS, Tool::Draw(tab.last_shape), current),
     ];
-    if current == ToolKind::Ngon {
+    if current == Tool::Draw(DrawShape::Ngon) {
         edit.push(number_field(
             POLYGON_FIELD,
-            &tab.polygon,
+            &tab.document.polygon,
             |text| MapMessage::Toolbar(Message::Polygon(text)),
             |delta| MapMessage::Toolbar(Message::PolygonStep(delta)),
             MapMessage::Toolbar(Message::PolygonSubmit),
@@ -157,16 +158,16 @@ pub(super) fn view<'a>(tab: &'a MapTab, session: &Session) -> Element<'a, MapMes
     );
     let fill = pick_list(
         FILLS,
-        Some(SectorFill::from(tab.editor.sector_fill)),
+        Some(tab.editor.sector_fill),
         |fill: &SectorFill| fill_label(*fill).to_owned(),
         |fill| MapMessage::Command(MapCommand::FillChanged(fill)),
     );
     let render = strip(vec![label("Render type").boxed(), fill.boxed()], vertical);
     let perspective = tab.editor.camera.projection() == Projection::Perspective;
     let items = vec![
-        tool_group(SELECT_TOOLS, tab.last_select, current),
+        tool_group(SELECT_TOOLS, Tool::Select(tab.last_select), current),
         framed(strip(edit, vertical)).boxed(),
-        tool("Test Map", ToolKind::Launch, Icon::PlayFilled, current),
+        tool("Test Map", Tool::Launch, Icon::PlayFilled, current),
         render,
         tool_button(label("Perspective").boxed(), perspective)
             .on_press(MapMessage::Command(MapCommand::ProjectionSelected(

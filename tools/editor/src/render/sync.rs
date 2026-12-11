@@ -14,7 +14,8 @@ use ui_common::appearance::CanvasColors;
 
 use crate::app::session::Session;
 use crate::level_editor::bvh::MeshBvh;
-use crate::level_editor::state::{Damage, SectorFill, SelItem};
+use crate::level_editor::selection::SelItem;
+use crate::level_editor::state::{Damage, SectorFill};
 use crate::level_editor::view::vert_pair;
 use crate::level_editor::{LevelEditorState, thing_leaves};
 use crate::light_anim::{self, SectorLight};

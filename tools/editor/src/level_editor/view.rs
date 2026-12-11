@@ -9,8 +9,9 @@ use super::pick3d::{
 use editor_core::{LineKey, SectorKey, ThingKey, VertKey};
 
 use super::{GRID_STEPS, LevelEditorState, WHEEL_NOTCH_PX, map_bounds};
-use crate::boundary::{FlatSlot, SelectMode, SkillFilter};
-use crate::level_editor::state::{Damage, SectorFill, SelItem};
+use crate::level_editor::selection::SelItem;
+use crate::level_editor::state::{Damage, FlatSlot, SectorFill, SkillFilter};
+use crate::level_editor::tool::SelectMode;
 use crate::render::camera3d::{Camera, Projection};
 use crate::render::frame3d::{
     NO_VERT, SURFACE_CEIL, SURFACE_FLOOR, SURFACE_WALL_LOWER, SURFACE_WALL_UPPER, Vert3D,

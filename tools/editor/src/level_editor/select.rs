@@ -3,10 +3,11 @@
 use editor_core::{LineKey, SectorKey, ThingKey, VertKey, weld_cluster};
 
 use super::{LevelEditorState, VERTEX_WELD_DIST};
-use crate::boundary::{SelectMode, Tool};
 use crate::level_editor::draw::default_sector;
 use crate::level_editor::pick3d::{PickHit, PickKind};
-use crate::level_editor::state::{Damage, DragState, Overlay, SelItem};
+use crate::level_editor::selection::SelItem;
+use crate::level_editor::state::{Damage, DragState, Overlay};
+use crate::level_editor::tool::{SelectMode, Tool};
 use crate::undo::EditAction;
 
 impl LevelEditorState {

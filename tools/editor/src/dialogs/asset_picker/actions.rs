@@ -3,12 +3,11 @@
 use ui_common::draft::Draft;
 use wad::WadData;
 
-use super::AssetPickerDraft;
+use super::{AssetPickerDraft, GfxEntry};
 use crate::app::session::Session;
 use crate::assets::{EditorAssets, FLAT_SIDE};
-use crate::boundary::{FlatSlot, TexSlot};
-use crate::components::types::GfxEntry;
 use crate::gfx::GfxCache;
+use crate::level_editor::state::{FlatSlot, TexSlot};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum TexBrowseTarget {

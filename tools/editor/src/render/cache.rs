@@ -9,12 +9,13 @@ use editor_core::{EditorMap, LineDef, LineKey, SectorKey, VertKey};
 use super::atlas::AtlasMaps;
 use super::frame::WireKey;
 use super::frame3d::SurfaceKey;
-use super::input::{SectorFill, Selection};
 use super::scene::{LineInst, MapScene, MarkerInst};
 use super::spans::SpanTable;
 use super::sprites::ThingSpriteCache;
 use super::triangulate::SectorTris;
 use crate::assets::AssetGen;
+use crate::level_editor::selection::Selection;
+use crate::level_editor::state::SectorFill;
 use crate::light_anim::SectorLight;
 
 /// Render caches for the open map; replaced wholesale on map load.

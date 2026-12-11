@@ -2,6 +2,7 @@
 
 mod canvas;
 mod commands;
+mod document;
 mod gesture;
 pub(crate) mod inspectors;
 mod layout;
@@ -13,33 +14,28 @@ mod toolbar;
 
 use std::mem;
 use std::ops::RangeInclusive;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use editor_core::Name8;
 use iced::Point;
 use ui_common::Element;
 use ui_common::appearance::CanvasColors;
-use ui_common::draft::NumberField;
 use ui_common::menu::{MenuEntry, MenuRow};
 
 use crate::app::action::Action;
 use crate::app::session::Session;
-use crate::boundary::Tool;
-use crate::bsp_anim::{self, BspAnim};
-use crate::components::types::ToolKind;
+use crate::bsp_anim;
 use crate::dialogs::asset_picker::actions::TexBrowseTarget;
 use crate::level_editor::LevelEditorState;
+use crate::level_editor::selection::SelItem;
 use crate::level_editor::state::{Damage, MapClipboard};
-use crate::render::cache::MapRender;
-use crate::render::input::SelItem;
-use crate::render::scene::CanvasOwner;
+use crate::level_editor::tool::{DrawShape, SelectMode, Tool};
 use crate::render::sync;
 use canvas::MapCanvas;
 pub(crate) use commands::MapCommand;
-use gesture::Gestures;
+use document::Document;
 pub(crate) use gesture::{PointerEvent, PointerKind};
-use inspectors::{Drafts, actions};
+use inspectors::actions;
 
 const POLYGON_SIDES: RangeInclusive<i32> = 3..=32;
 /// Spacing inside one compound control, such as a field and its browse button.
@@ -84,38 +80,14 @@ pub(crate) enum Message {
 
 pub(crate) struct MapTab {
     pub(crate) editor: LevelEditorState,
-    pub(crate) render: MapRender,
-    /// The GPU pipeline keeps this map's buffers while the owner lives.
-    owner: Arc<CanvasOwner>,
-    pub(crate) bsp_anim: Option<BspAnim>,
+    pub(crate) document: Document,
     pub(crate) anim_interval_ms: u64,
     pub(crate) anim_keep_all: bool,
-    bsp_interval: Duration,
-    drafts: Drafts,
     models: inspectors::Models,
-    polygon: NumberField,
-    trim: Option<Trim>,
-    trim_fields: overlays::TrimFields,
-    line_drag: Option<LineDrag>,
-    gestures: Gestures,
-    hover: preview::Hover,
-    context: Option<(Point, Vec<MenuEntry<ContextAction>>)>,
-    camera_deadline: Option<Instant>,
-    light_deadline: Option<Instant>,
-    bsp_deadline: Option<Instant>,
-    hover_deadline: Option<Instant>,
-    /// Damage from a gesture cancelled without the session; applied on the next update or tick.
-    deferred: Damage,
     pixel_ratio: f32,
-    last_select: ToolKind,
-    last_shape: ToolKind,
+    last_select: SelectMode,
+    last_shape: DrawShape,
     inspector_width: f32,
-}
-
-fn polygon_sides(editor: &LevelEditorState) -> i32 {
-    i32::try_from(editor.ngon_sides)
-        .unwrap_or(i32::MAX)
-        .clamp(*POLYGON_SIDES.start(), *POLYGON_SIDES.end())
 }
 
 /// The canvas context menu for the selection and the point under the pointer.
@@ -200,38 +172,20 @@ fn context_entries(editor: &LevelEditorState) -> Vec<MenuEntry<ContextAction>> {
 
 impl MapTab {
     pub(crate) fn new(editor: LevelEditorState) -> Self {
-        let tool = ToolKind::from(editor.tool);
         let last_select = match editor.tool {
-            Tool::Select(_) => tool,
-            Tool::Draw(_) | Tool::Thing | Tool::Sector | Tool::Launch => ToolKind::Select,
+            Tool::Select(mode) => mode,
+            Tool::Draw(_) | Tool::Thing | Tool::Sector | Tool::Launch => SelectMode::default(),
         };
         let last_shape = match editor.tool {
-            Tool::Draw(_) => tool,
-            Tool::Select(_) | Tool::Thing | Tool::Sector | Tool::Launch => ToolKind::Line,
+            Tool::Draw(shape) => shape,
+            Tool::Select(_) | Tool::Thing | Tool::Sector | Tool::Launch => DrawShape::default(),
         };
-        let polygon = NumberField::new(polygon_sides(&editor), POLYGON_SIDES);
         Self {
+            document: Document::new(&editor),
             editor,
-            render: MapRender::default(),
-            owner: CanvasOwner::new(),
-            bsp_anim: None,
             anim_interval_ms: bsp_anim::DEFAULT_INTERVAL_MS,
             anim_keep_all: true,
-            bsp_interval: Duration::from_millis(bsp_anim::DEFAULT_INTERVAL_MS),
-            drafts: Drafts::default(),
             models: inspectors::Models::default(),
-            polygon,
-            trim: None,
-            trim_fields: overlays::TrimFields::default(),
-            line_drag: None,
-            gestures: Gestures::default(),
-            hover: preview::Hover::default(),
-            context: None,
-            camera_deadline: None,
-            light_deadline: None,
-            bsp_deadline: None,
-            hover_deadline: None,
-            deferred: Damage::None,
             pixel_ratio: 1.,
             last_select,
             last_shape,
@@ -245,9 +199,9 @@ impl MapTab {
         colours: &CanvasColors,
         message: Message,
     ) -> Action {
-        let deferred = mem::replace(&mut self.deferred, Damage::None);
+        let deferred = mem::replace(&mut self.document.deferred, Damage::None);
         self.apply(session, colours, deferred);
-        self.drafts.sync(&self.editor);
+        self.document.drafts.sync(&self.editor);
         let action = match message {
             Message::Pointer(event) => gesture::pointer(self, session, colours, event),
             Message::Viewport([width, height]) => {
@@ -276,7 +230,7 @@ impl MapTab {
             Message::ContextMenu(at) => self.open_context(session, colours, at),
             Message::ContextAction(ContextAction::Trim(trim)) => {
                 self.dismiss();
-                self.trim = Some(trim);
+                self.document.trim = Some(trim);
                 Action::None
             }
             Message::DismissContext => {
@@ -287,7 +241,7 @@ impl MapTab {
             Message::Toolbar(message) => toolbar::update(self, session, colours, message),
             Message::HoverCard(message) => overlays::update(self, session, colours, message),
         };
-        self.drafts.sync(&self.editor);
+        self.document.drafts.sync(&self.editor);
         action
     }
 
@@ -295,7 +249,7 @@ impl MapTab {
     pub(crate) fn apply(&mut self, session: &mut Session, colours: &CanvasColors, damage: Damage) {
         render_sync::apply_damage(self, session, colours, damage);
         if matches!(damage, Damage::Edited | Damage::Restyle) {
-            self.drafts.refresh(&self.editor);
+            self.document.drafts.refresh(&self.editor);
         }
     }
 
@@ -329,13 +283,13 @@ impl MapTab {
         colours: &CanvasColors,
         command: MapCommand,
     ) -> Action {
-        if self.trim.is_some() {
+        if self.document.trim.is_some() {
             if command == MapCommand::CancelOrClear {
-                self.trim = None;
+                self.document.trim = None;
             }
             return Action::None;
         }
-        let Some(drag) = self.line_drag.as_mut() else {
+        let Some(drag) = self.document.line_drag.as_mut() else {
             return self.dispatch(session, colours, &[command]);
         };
         let choice = match command {
@@ -354,7 +308,7 @@ impl MapTab {
     }
 
     fn open_context(&mut self, session: &mut Session, colours: &CanvasColors, at: Point) -> Action {
-        if self.trim.is_some() || self.line_drag.is_some() {
+        if self.document.trim.is_some() || self.document.line_drag.is_some() {
             return Action::None;
         }
         self.dismiss();
@@ -364,12 +318,12 @@ impl MapTab {
             colours,
             &[MapCommand::ContextMenuOpening(at.x, at.y)],
         );
-        self.context = Some((at, context_entries(&self.editor)));
+        self.document.context = Some((at, context_entries(&self.editor)));
         action
     }
 
     fn dismiss(&mut self) {
-        self.context = None;
+        self.document.context = None;
     }
 
     pub(crate) fn view<'a>(
@@ -388,23 +342,26 @@ impl MapTab {
 
     fn set_polygon(&mut self) {
         self.editor
-            .set_ngon_sides(self.polygon.value().unsigned_abs());
+            .set_ngon_sides(self.document.polygon.value().unsigned_abs());
     }
 
     /// Abandon the canvas gesture in flight; an unfinished edit drag leaves the map untouched.
     pub(crate) fn cancel_gesture(&mut self) {
-        if self.gestures.cancel() {
-            self.deferred = self.deferred.combine(self.editor.discard_gesture());
+        if self.document.gestures.cancel() {
+            self.document.deferred = self
+                .document
+                .deferred
+                .combine(self.editor.discard_gesture());
         }
     }
 
     pub(crate) fn animating(&self) -> bool {
-        self.deferred != Damage::None
+        self.document.deferred != Damage::None
             || [
-                self.camera_deadline,
-                self.light_deadline,
-                self.bsp_deadline,
-                self.hover_deadline,
+                self.document.camera_deadline,
+                self.document.light_deadline,
+                self.document.bsp_deadline,
+                self.document.hover_deadline,
             ]
             .iter()
             .any(Option::is_some)
@@ -439,7 +396,7 @@ impl MapTab {
 
     /// Re-read assets edited elsewhere: drop stale previews and reconcile, which repacks atlases only when needed.
     pub(crate) fn sync_assets(&mut self, session: &mut Session, colours: &CanvasColors) {
-        if self.editor.map.is_none() || !sync::assets_changed(&self.render, session) {
+        if self.editor.map.is_none() || !sync::assets_changed(&self.document.render, session) {
             return;
         }
         preview::reset(self);
@@ -467,22 +424,7 @@ impl MapTab {
     /// Drop everything tied to the previous document; the shell installs the next map after.
     pub(crate) fn reset_document(&mut self) {
         self.editor.clipboard = MapClipboard::default();
-        self.render = MapRender::default();
-        self.owner = CanvasOwner::new();
-        self.bsp_anim = None;
-        self.drafts.clear();
-        self.polygon = NumberField::new(polygon_sides(&self.editor), POLYGON_SIDES);
-        self.trim = None;
-        self.trim_fields = overlays::TrimFields::default();
-        self.line_drag = None;
-        self.gestures = Gestures::default();
-        self.hover = preview::Hover::default();
-        self.context = None;
-        self.camera_deadline = None;
-        self.light_deadline = None;
-        self.bsp_deadline = None;
-        self.hover_deadline = None;
-        self.deferred = Damage::None;
+        self.document = Document::new(&self.editor);
     }
 
     /// Put a name chosen in the asset picker into the slot it was opened for.
@@ -507,12 +449,14 @@ impl MapTab {
                     TexBrowseTarget::DrawCeil => brush.ceil_flat = name,
                     _ => brush.wall_tex = name,
                 }
-                self.drafts.refresh(&self.editor);
+                self.document.drafts.refresh(&self.editor);
                 return;
             }
             TexBrowseTarget::Patch => return,
         };
-        self.drafts.edit(&self.editor, key, name.to_owned());
+        self.document
+            .drafts
+            .edit(&self.editor, key, name.to_owned());
         self.commit_draft(session, colours);
     }
 }
@@ -535,7 +479,6 @@ mod tests {
     use super::inspectors::{FieldKey, Owner, SideField};
     use super::*;
     use crate::app::preferences::EditorPreferences;
-    use crate::boundary::{DrawShape, SelectMode};
     use crate::level_editor::GRID_STEPS;
     use crate::render::view::WorldRect;
 
@@ -656,9 +599,9 @@ mod tests {
             }
         }
         let owner = Owner::Lines(vec![first]);
-        assert_eq!(tab.drafts.text(&owner, FieldKey::LineTag), "7");
+        assert_eq!(tab.document.drafts.text(&owner, FieldKey::LineTag), "7");
         assert!(
-            tab.drafts.take_changed(&owner).is_empty(),
+            tab.document.drafts.take_changed(&owner).is_empty(),
             "the committed draft is no longer pending"
         );
     }
@@ -718,8 +661,11 @@ mod tests {
             };
             send(tab, session, Message::Inspector(undo));
             (
-                tab.drafts.text(&owner, FieldKey::LineTag).to_owned(),
-                tab.drafts.text(&owner, front_x).to_owned(),
+                tab.document
+                    .drafts
+                    .text(&owner, FieldKey::LineTag)
+                    .to_owned(),
+                tab.document.drafts.text(&owner, front_x).to_owned(),
             )
         };
 
@@ -750,7 +696,7 @@ mod tests {
 
         assert_eq!(tab.editor.camera.viewport(), [1280., 800.]);
         assert_eq!(
-            u32::try_from(tab.polygon.value()),
+            u32::try_from(tab.document.polygon.value()),
             Ok(tab.editor.ngon_sides),
             "the sides field shows what the polygon tool draws"
         );
@@ -778,7 +724,7 @@ mod tests {
         tab.editor.set_tool(Tool::Draw(DrawShape::Ngon));
         assert_eq!(
             tab.last_shape,
-            ToolKind::Line,
+            DrawShape::Line,
             "the face must not come from the last shape"
         );
 
@@ -787,12 +733,12 @@ mod tests {
             send(&mut tab, &mut session, message);
         }
         assert_eq!(
-            ToolKind::from(tab.editor.tool),
-            ToolKind::Triangle,
+            tab.editor.tool,
+            Tool::Draw(DrawShape::Triangle),
             "the picked row is the tool"
         );
 
-        let thing = Message::Command(MapCommand::ToolChanged(ToolKind::Thing));
+        let thing = Message::Command(MapCommand::ToolChanged(Tool::Thing));
         send(&mut tab, &mut session, thing);
         assert!(
             simulator(toolbar::view(&tab, &session))
@@ -936,6 +882,9 @@ mod tests {
             entry("Cut", MapCommand::Cut),
             entry("Delete", MapCommand::Delete),
         ];
-        assert_eq!(tab.context, Some((Point::new(120., 80.), expected)));
+        assert_eq!(
+            tab.document.context,
+            Some((Point::new(120., 80.), expected))
+        );
     }
 }
