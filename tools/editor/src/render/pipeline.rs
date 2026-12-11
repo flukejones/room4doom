@@ -1545,7 +1545,7 @@ mod tests {
     use crate::render::spans::SpanTable;
     use crate::render::sprites::ThingSpriteCache;
     use crate::render::triangulate::build_sector_tris;
-    use crate::render::{atlas, export_camera, sync};
+    use crate::render::{atlas, export, sync};
 
     struct Gpu {
         device: wgpu::Device,
@@ -1737,7 +1737,7 @@ mod tests {
     /// Top-down uniforms over a square viewport of `side` px.
     fn top_down(side: f32, clear: [u8; 4]) -> FrameUniforms {
         FrameUniforms {
-            camera: export_camera([0.0, 0.0], 1.0, side),
+            camera: export::camera([0.0, 0.0], 1.0, side),
             viewport: [side, side],
             grid_z: 0.0,
             clear,
@@ -2155,7 +2155,7 @@ mod tests {
             });
             for zoom in [1.0, 2.0] {
                 let uniforms = FrameUniforms {
-                    camera: export_camera([0.0, 0.0], zoom * f32::from(ratio), f32::from(size)),
+                    camera: export::camera([0.0, 0.0], zoom * f32::from(ratio), f32::from(size)),
                     overlays_visible: false,
                     ..top_down(f32::from(size), [0, 0, 0, 255])
                 };
@@ -2254,7 +2254,7 @@ mod tests {
         scene.grid = frame::grid_style(&colours, 64, CameraMode::Ortho3d, SectorFill::Texture, 1.0);
         scene.atlases = Some(Arc::new(data));
         let uniforms = FrameUniforms {
-            camera: export_camera(centre, 0.15, h as f32),
+            camera: export::camera(centre, 0.15, h as f32),
             viewport: [w as f32, h as f32],
             ..top_down(h as f32, [255; 4])
         };

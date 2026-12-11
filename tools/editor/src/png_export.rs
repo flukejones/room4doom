@@ -11,11 +11,10 @@ use ui_common::appearance::CanvasColors;
 
 use crate::level_editor::{LevelEditorState, map_bounds};
 use crate::render::cache::MapRender;
-use crate::render::export_camera;
 use crate::render::pipeline::render_offscreen;
 use crate::render::scene::FrameUniforms;
-use crate::render::sync;
 use crate::render::view::WorldRect;
+use crate::render::{export, sync};
 
 pub const PNG_MARGIN_UNITS: f32 = 64.0;
 pub const PNG_MAX_DIM: u32 = 16384;
@@ -98,7 +97,7 @@ pub(crate) fn render_map_rgba(
             height,
         });
     }
-    let scene = sync::export_scene(editor, render, &CanvasColors::PRINT, gradient)
+    let scene = export::scene(editor, render, &CanvasColors::PRINT, gradient)
         .ok_or(PngExportError::NotRendered)?;
 
     let centre = [
@@ -106,7 +105,7 @@ pub(crate) fn render_map_rgba(
         bounds.min_y.midpoint(bounds.max_y),
     ];
     let frame = FrameUniforms {
-        camera: export_camera(centre, scale, height as f32),
+        camera: export::camera(centre, scale, height as f32),
         viewport: [width as f32, height as f32],
         grid_on_top: false,
         ..sync::frame_uniforms(editor, &CanvasColors::PRINT)

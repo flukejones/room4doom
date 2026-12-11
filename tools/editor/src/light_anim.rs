@@ -80,7 +80,7 @@ fn sector_neighbor_min(map: &EditorMap) -> HashMap<SectorKey, i32> {
     neighbor_min
 }
 
-/// Build light list. Mirrors `P_Spawn*` spawn state; `p_random` in sector order.
+/// Build light list in sector-key order. Mirrors `P_Spawn*` spawn state; `p_random` in sector order.
 pub(crate) fn build(map: &EditorMap) -> Vec<SectorLight> {
     let neighbor_mins = sector_neighbor_min(map);
     let mut lights = Vec::new();

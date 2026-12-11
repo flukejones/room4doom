@@ -94,9 +94,9 @@ impl Session {
             .map_or(self.prefs.sector_gradient, |look| look.sector_gradient)
     }
 
-    pub(crate) fn missing_resources(&self, map: Option<&EditorMap>) -> Vec<MissingResource> {
-        match (&self.assets, map, &self.wad_data) {
-            (Some(assets), Some(map), Some(wad)) => assets.missing_resources(map, wad),
+    pub(crate) fn collect_missing_resources(&self, map: &EditorMap) -> Vec<MissingResource> {
+        match (&self.assets, &self.wad_data) {
+            (Some(assets), Some(wad)) => assets.missing_resources(map, wad),
             _ => Vec::new(),
         }
     }

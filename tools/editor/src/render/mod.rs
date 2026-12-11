@@ -4,6 +4,7 @@ pub mod atlas;
 pub(crate) mod cache;
 pub mod camera3d;
 pub mod editor_camera;
+pub(crate) mod export;
 pub mod frame;
 pub mod frame3d;
 pub(crate) mod paged;
@@ -15,8 +16,6 @@ pub mod style;
 pub(crate) mod sync;
 pub mod triangulate;
 pub mod view;
-
-pub(crate) use sync::export_camera;
 
 /// FNV-1a seed + prime, shared by the sector-colour hash and the atlas content key.
 pub(crate) const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;

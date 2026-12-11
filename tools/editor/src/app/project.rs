@@ -232,7 +232,6 @@ pub(crate) fn open_wad_map(session: &mut Session, map: &mut MapTab, name: &str) 
 pub(crate) fn load_into(session: &mut Session, map: &mut MapTab, document: EditorMap, name: &str) {
     reset_document(session, map);
     map.editor.load_map(document, name);
-    session.missing_resources = session.missing_resources(map.editor.map.as_ref());
 }
 
 /// Save working assets and the optional map, unless a draft project still needs a folder.
