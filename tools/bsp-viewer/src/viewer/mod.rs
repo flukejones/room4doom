@@ -97,18 +97,6 @@ impl Layer {
             Self::Vertices => "Vertices",
         }
     }
-    fn flag(self, state: &mut ViewState) -> &mut bool {
-        match self {
-            Self::Linedefs => &mut state.show_linedefs,
-            Self::Segments => &mut state.show_segments,
-            Self::Sectors => &mut state.show_sectors,
-            Self::Aabbs => &mut state.show_aabb,
-            Self::Divlines => &mut state.show_divlines,
-            Self::Polygons => &mut state.show_map_polygon_edges,
-            Self::Fill => &mut state.show_polygon_fill,
-            Self::Vertices => &mut state.show_vertices,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -121,14 +109,8 @@ pub enum Control {
 struct ViewState {
     offset: Vec2,
     zoom: f32,
-    show_linedefs: bool,
-    show_segments: bool,
-    show_sectors: bool,
-    show_aabb: bool,
-    show_divlines: bool,
-    show_map_polygon_edges: bool,
-    show_polygon_fill: bool,
-    show_vertices: bool,
+    /// Indexed by [`Layer`].
+    layers: [bool; Layer::ALL.len()],
     selected_subsector: Option<usize>,
     hovered_linedef: Option<usize>,
     hovered_subsector: Option<usize>,
@@ -143,14 +125,7 @@ impl Default for ViewState {
         Self {
             offset: Vec2::ZERO,
             zoom: 1.0,
-            show_linedefs: true,
-            show_segments: false,
-            show_sectors: false,
-            show_aabb: false,
-            show_divlines: false,
-            show_map_polygon_edges: true,
-            show_polygon_fill: false,
-            show_vertices: false,
+            layers: Layer::ALL.map(|layer| matches!(layer, Layer::Linedefs | Layer::Polygons)),
             selected_subsector: None,
             hovered_linedef: None,
             hovered_subsector: None,
@@ -242,22 +217,13 @@ impl MapViewerApp {
         self.drag.is_some_and(|drag| drag.gesture == Gesture::Pan)
     }
     pub fn layer_enabled(&self, layer: Layer) -> bool {
-        match layer {
-            Layer::Linedefs => self.state.show_linedefs,
-            Layer::Segments => self.state.show_segments,
-            Layer::Sectors => self.state.show_sectors,
-            Layer::Aabbs => self.state.show_aabb,
-            Layer::Divlines => self.state.show_divlines,
-            Layer::Polygons => self.state.show_map_polygon_edges,
-            Layer::Fill => self.state.show_polygon_fill,
-            Layer::Vertices => self.state.show_vertices,
-        }
+        self.state.layers[layer as usize]
     }
     pub fn control(&mut self, control: Control) {
         match control {
             Control::Layer(layer) => {
-                let flag = layer.flag(&mut self.state);
-                *flag = !*flag;
+                let shown = &mut self.state.layers[layer as usize];
+                *shown = !*shown;
             }
             Control::Unpin => self.state.pinned = false,
             Control::Fit => {
@@ -571,7 +537,7 @@ impl MapViewerApp {
             }
         }
 
-        if self.state.show_vertices {
+        if self.layer_enabled(Layer::Vertices) {
             let vx_threshold = 6.0 / self.state.zoom;
             let mut best_vx_dist = vx_threshold;
             self.vertices_index
@@ -596,7 +562,7 @@ impl MapViewerApp {
             }
         }
 
-        if self.state.show_map_polygon_edges || self.state.show_polygon_fill {
+        if self.layer_enabled(Layer::Polygons) || self.layer_enabled(Layer::Fill) {
             let edge_threshold = 4.0 / self.state.zoom;
             let mut best_edge_dist = edge_threshold;
             self.subsectors_index

@@ -6,9 +6,9 @@ use iced::widget::canvas::{Frame, Geometry, Path, Program, Stroke};
 use iced::{Color, Point, Rectangle, Renderer, Theme, mouse};
 use ui_common::appearance::CanvasColors;
 
-use super::MapViewerApp;
 use super::data::ViewSubsector;
 use super::query::DragTool;
+use super::{Layer, MapViewerApp};
 
 /// Screen pixels the culling rectangle grows by, so strokes and markers across the edge still draw.
 const CULL_MARGIN_PX: f32 = 8.;
@@ -119,19 +119,19 @@ impl MapViewerApp {
             .filter(|ss| ss.vertices.len() >= 3)
             .collect();
 
-        if self.state.show_sectors {
+        if self.layer_enabled(Layer::Sectors) {
             self.fill_sectors(frame, &polygons);
         }
-        if self.state.show_polygon_fill {
+        if self.layer_enabled(Layer::Fill) {
             for ss in &polygons {
                 let fill = Path::new(|path| self.outline(path, ss));
                 frame.fill(&fill, flame_color(ss.index, 160));
             }
         }
-        if self.state.show_map_polygon_edges {
+        if self.layer_enabled(Layer::Polygons) {
             self.stroke_polygon_edges(frame, &polygons);
         }
-        if self.state.show_aabb {
+        if self.layer_enabled(Layer::Aabbs) {
             let boxes = Path::new(|path| {
                 for ss in &polygons {
                     self.aabb(path, ss);
@@ -142,15 +142,15 @@ impl MapViewerApp {
                 stroke(0.5, CanvasColors::color([255, 100, 255, 60])),
             );
         }
-        if self.state.show_linedefs {
+        if self.layer_enabled(Layer::Linedefs) {
             self.lines_index.within(min, max, &mut slots);
             self.stroke_linedefs(frame, &slots);
         }
-        if self.state.show_segments {
+        if self.layer_enabled(Layer::Segments) {
             self.segments_index.within(min, max, &mut slots);
             self.stroke_segments(frame, &slots);
         }
-        if self.state.show_vertices {
+        if self.layer_enabled(Layer::Vertices) {
             self.vertices_index.within(min, max, &mut slots);
             let dots = Path::new(|path| {
                 for &slot in &slots {
@@ -191,7 +191,7 @@ impl MapViewerApp {
         let mut edge = self.style.special;
         edge[3] = 200;
         frame.stroke(&edges, stroke(1., CanvasColors::color(edge)));
-        if self.state.show_vertices {
+        if self.layer_enabled(Layer::Vertices) {
             let corners = Path::new(|path| {
                 for &at in polygons.iter().flat_map(|ss| &ss.vertices) {
                     circle(path, self.map_to_screen(at), 2.5);
@@ -265,7 +265,7 @@ impl MapViewerApp {
             frame.fill(&ends, selected);
         }
 
-        if self.state.show_aabb
+        if self.layer_enabled(Layer::Aabbs)
             && let Some(ss) = self
                 .state
                 .selected_subsector
@@ -278,7 +278,7 @@ impl MapViewerApp {
             );
         }
 
-        if self.state.show_linedefs
+        if self.layer_enabled(Layer::Linedefs)
             && let Some(ld) = self
                 .state
                 .hovered_linedef
@@ -288,7 +288,7 @@ impl MapViewerApp {
             frame.stroke(&line, stroke(3., selected));
         }
 
-        if self.state.show_vertices
+        if self.layer_enabled(Layer::Vertices)
             && let Some(vx) = self
                 .state
                 .hovered_vertex
@@ -305,7 +305,7 @@ impl MapViewerApp {
             );
         }
 
-        if self.state.show_divlines {
+        if self.layer_enabled(Layer::Divlines) {
             self.stroke_divlines(frame);
         }
 

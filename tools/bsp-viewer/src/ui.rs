@@ -12,14 +12,13 @@ use iced::widget::{
     sensor, text,
 };
 use iced::{
-    Event, Length, Point, Size, Subscription, Task, Theme, Vector, clipboard, event, system, theme,
-    window,
+    Event, Length, Point, Size, Subscription, Task, Theme, Vector, clipboard, event, theme, window,
 };
 use log::error;
 use std::cell::Cell;
 use std::iter;
 use ui_common::Element;
-use ui_common::appearance::CanvasColors;
+use ui_common::appearance::{CanvasColors, system_modes};
 use ui_common::form::section;
 use ui_common::icons::{Icon, icon};
 use ui_common::metrics::{CHECKBOX_SPACING, DIALOG_TITLE_SIZE, GAP, LINE_HEIGHT};
@@ -112,11 +111,7 @@ impl Viewer {
             app,
         };
         viewer.restyle();
-        let boot = Task::batch([
-            system::theme().map(Message::SystemTheme),
-            window::oldest().and_then(window::gain_focus),
-        ]);
-        (viewer, boot)
+        (viewer, window::oldest().and_then(window::gain_focus))
     }
 
     fn refresh(&mut self) {
@@ -196,10 +191,6 @@ fn update(viewer: &mut Viewer, message: Message) -> Task<Message> {
         Message::Modifiers(modifiers) => viewer.modifiers = modifiers,
         Message::Control(control) => viewer.app.control(control),
         Message::Theme(choice) => {
-            // A pinned theme stops system theme reports, so the stored mode may be stale.
-            if choice.is_none() {
-                task = system::theme().map(Message::SystemTheme);
-            }
             viewer.theme = choice;
             viewer.restyle();
         }
@@ -262,7 +253,7 @@ fn subscription(viewer: &Viewer) -> Subscription<Message> {
     let mut subscriptions = vec![
         keyboard::listen().filter_map(|event| modifiers_message(&event)),
         event::listen_with(|event, _, _| window_message(&event)),
-        system::theme_changes().map(Message::SystemTheme),
+        system_modes().map(Message::SystemTheme),
     ];
     #[cfg(target_os = "macos")]
     subscriptions.push(match &viewer.pinch {

@@ -11,14 +11,14 @@ use iced::widget::{
     Column, Container, Image, Row, Widget as _, container, mouse_area, space, text,
 };
 use iced::{
-    ContentFit, Event, Length, Point, Settings, Size, Subscription, Task, Theme, event, system,
-    theme, window,
+    ContentFit, Event, Length, Point, Settings, Size, Subscription, Task, Theme, event, theme,
+    window,
 };
 use std::cell::Cell;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use ui_common::Element;
-use ui_common::appearance::CanvasColors;
+use ui_common::appearance::{CanvasColors, system_modes};
 use ui_common::icons::{Icon, icon};
 use ui_common::metrics::{CHECKBOX_SPACING, CONTROL_HEIGHT, GAP, LINE_HEIGHT};
 use ui_common::widgets::{label, tool_button};
@@ -219,11 +219,7 @@ impl Viewer {
             focused: false,
         };
         viewer.refresh();
-        let boot = Task::batch([
-            system::theme().map(Message::SystemTheme),
-            window::oldest().and_then(window::gain_focus),
-        ]);
-        (viewer, boot)
+        (viewer, window::oldest().and_then(window::gain_focus))
     }
 
     fn refresh(&mut self) {
@@ -326,7 +322,7 @@ fn subscription(viewer: &Viewer) -> Subscription<Message> {
     let mut subscriptions = vec![
         keyboard::listen().filter_map(|event| key_message(&event)),
         event::listen_with(|event, _, _| window_message(&event)),
-        system::theme_changes().map(Message::SystemTheme),
+        system_modes().map(Message::SystemTheme),
     ];
     if viewer.focused && viewer.source.animating() {
         subscriptions.push(window::frames().map(|_| Message::Tick));

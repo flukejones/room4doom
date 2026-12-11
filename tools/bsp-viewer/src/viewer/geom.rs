@@ -30,8 +30,12 @@ pub fn point_in_rect(p: Vec2, lo: Vec2, hi: Vec2) -> bool {
     p.x >= lo.x && p.x <= hi.x && p.y >= lo.y && p.y <= hi.y
 }
 
-pub fn polygon_inside_rect(verts: &[Vec2], lo: Vec2, hi: Vec2) -> bool {
+/// The polygon and the axis-aligned rect `lo..=hi` share any area.
+pub fn polygon_overlaps_rect(verts: &[Vec2], lo: Vec2, hi: Vec2) -> bool {
+    let corners = [lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)];
     verts.iter().any(|&v| point_in_rect(v, lo, hi))
+        || (0..corners.len())
+            .any(|i| line_intersects_polygon(corners[i], corners[(i + 1) % corners.len()], verts))
 }
 
 pub fn segments_intersect(a1: Vec2, a2: Vec2, b1: Vec2, b2: Vec2) -> bool {
@@ -58,4 +62,29 @@ pub fn line_intersects_polygon(a: Vec2, b: Vec2, verts: &[Vec2]) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rect_overlaps_a_polygon_it_touches_but_holds_no_vertex_of() {
+        let square = [
+            Vec2::new(0., 0.),
+            Vec2::new(100., 0.),
+            Vec2::new(100., 100.),
+            Vec2::new(0., 100.),
+        ];
+        let overlaps = |lo: [f32; 2], hi: [f32; 2]| {
+            polygon_overlaps_rect(&square, Vec2::from_array(lo), Vec2::from_array(hi))
+        };
+        assert!(overlaps([40., 40.], [60., 60.]), "a rect inside the square");
+        assert!(overlaps([90., 40.], [110., 60.]), "a rect across one edge");
+        assert!(
+            overlaps([-10., -10.], [110., 110.]),
+            "a rect around the square"
+        );
+        assert!(!overlaps([200., 200.], [300., 300.]), "a disjoint rect");
+    }
 }

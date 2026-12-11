@@ -4,8 +4,9 @@ use std::fmt::Write as _;
 use glam::Vec2;
 
 use super::MapViewerApp;
+use super::data::{ViewDivline, ViewLinedef, ViewSector};
 use super::geom::{
-    line_intersects_polygon, point_in_rect, polygon_inside_rect, segments_intersect,
+    line_intersects_polygon, point_in_rect, polygon_overlaps_rect, segments_intersect,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -48,20 +49,7 @@ impl MapViewerApp {
         let _ = writeln!(buf, "# linedefs");
         for ld in &self.data.linedefs {
             if segments_intersect(a, b, ld.v1, ld.v2) {
-                let _ = writeln!(
-                    buf,
-                    "ld={} v1=({:.1},{:.1}) v2=({:.1},{:.1}) two_sided={} front_sector={} back_sector={:?} special={} tag={}",
-                    ld.index,
-                    ld.v1.x,
-                    ld.v1.y,
-                    ld.v2.x,
-                    ld.v2.y,
-                    ld.is_two_sided,
-                    ld.front_sector_id,
-                    ld.back_sector_id,
-                    ld.special,
-                    ld.tag
-                );
+                write_linedef(&mut buf, ld);
             }
         }
 
@@ -95,11 +83,7 @@ impl MapViewerApp {
             let dl_a = dl.origin - norm * extent;
             let dl_b = dl.origin + norm * extent;
             if segments_intersect(a, b, dl_a, dl_b) {
-                let _ = writeln!(
-                    buf,
-                    "divline: node={} origin=({:.1},{:.1}) dir=({:.1},{:.1})",
-                    dl.index, dl.origin.x, dl.origin.y, dl.dir.x, dl.dir.y
-                );
+                write_divline(&mut buf, dl);
             }
         }
 
@@ -117,24 +101,23 @@ impl MapViewerApp {
         );
 
         let _ = writeln!(buf, "# subsectors");
-        let mut selected_ss = Vec::new();
-        for ss in &self.data.subsectors {
-            if ss.vertices.len() < 3 {
-                continue;
-            }
-            if polygon_inside_rect(&ss.vertices, lo, hi) {
-                let s = &self.data.sectors[ss.sector_id];
-                let _ = writeln!(
-                    buf,
-                    "ss={} sector={} floor={} ceil={} verts={}",
-                    ss.index,
-                    ss.sector_id,
-                    s.floor_height,
-                    s.ceiling_height,
-                    ss.vertices.len()
-                );
-                selected_ss.push(ss);
-            }
+        let selected_ss: Vec<_> = self
+            .data
+            .subsectors
+            .iter()
+            .filter(|ss| ss.vertices.len() >= 3 && polygon_overlaps_rect(&ss.vertices, lo, hi))
+            .collect();
+        for ss in &selected_ss {
+            let s = &self.data.sectors[ss.sector_id];
+            let _ = writeln!(
+                buf,
+                "ss={} sector={} floor={} ceil={} verts={}",
+                ss.index,
+                ss.sector_id,
+                s.floor_height,
+                s.ceiling_height,
+                ss.vertices.len()
+            );
         }
 
         let _ = writeln!(buf, "# polygons");
@@ -161,51 +144,21 @@ impl MapViewerApp {
         let _ = writeln!(buf, "# linedefs");
         for ld in &self.data.linedefs {
             if point_in_rect(ld.v1, lo, hi) && point_in_rect(ld.v2, lo, hi) {
-                let _ = writeln!(
-                    buf,
-                    "ld={} v1=({:.1},{:.1}) v2=({:.1},{:.1}) two_sided={} front_sector={} back_sector={:?} special={} tag={}",
-                    ld.index,
-                    ld.v1.x,
-                    ld.v1.y,
-                    ld.v2.x,
-                    ld.v2.y,
-                    ld.is_two_sided,
-                    ld.front_sector_id,
-                    ld.back_sector_id,
-                    ld.special,
-                    ld.tag
-                );
+                write_linedef(&mut buf, ld);
             }
         }
 
         let _ = writeln!(buf, "# divlines");
         for dl in &self.data.divlines {
             if point_in_rect(dl.origin, lo, hi) {
-                let _ = writeln!(
-                    buf,
-                    "divline: node={} origin=({:.1},{:.1}) dir=({:.1},{:.1})",
-                    dl.index, dl.origin.x, dl.origin.y, dl.dir.x, dl.dir.y
-                );
+                write_divline(&mut buf, dl);
             }
         }
 
         let _ = writeln!(buf, "# sectors");
-        let mut seen_sectors = BTreeSet::new();
-        for ss in &self.data.subsectors {
-            if ss.vertices.len() < 3 {
-                continue;
-            }
-            if polygon_inside_rect(&ss.vertices, lo, hi) {
-                seen_sectors.insert(ss.sector_id);
-            }
-        }
-        for &sid in &seen_sectors {
-            let s = &self.data.sectors[sid];
-            let _ = writeln!(
-                buf,
-                "sector={} floor={} ceil={} light={} special={} tag={}",
-                sid, s.floor_height, s.ceiling_height, s.light_level, s.special, s.tag,
-            );
+        let sectors: BTreeSet<usize> = selected_ss.iter().map(|ss| ss.sector_id).collect();
+        for &sid in &sectors {
+            write_sector(&mut buf, sid, &self.data.sectors[sid]);
         }
 
         let _ = writeln!(buf, "--- END ---");
@@ -215,12 +168,7 @@ impl MapViewerApp {
     pub fn query_sector(&self, sector_id: usize) -> String {
         let mut buf = String::new();
         let _ = writeln!(buf, "--- SECTOR_QUERY ---");
-        let s = &self.data.sectors[sector_id];
-        let _ = writeln!(
-            buf,
-            "sector={} floor={} ceil={} light={} special={} tag={}",
-            sector_id, s.floor_height, s.ceiling_height, s.light_level, s.special, s.tag,
-        );
+        write_sector(&mut buf, sector_id, &self.data.sectors[sector_id]);
 
         let _ = writeln!(buf, "# subsectors");
         for ss in &self.data.subsectors {
@@ -233,24 +181,44 @@ impl MapViewerApp {
         let _ = writeln!(buf, "# linedefs");
         for ld in &self.data.linedefs {
             if ld.front_sector_id == sector_id || ld.back_sector_id == Some(sector_id) {
-                let _ = writeln!(
-                    buf,
-                    "ld={} v1=({:.1},{:.1}) v2=({:.1},{:.1}) two_sided={} front_sector={} back_sector={:?} special={} tag={}",
-                    ld.index,
-                    ld.v1.x,
-                    ld.v1.y,
-                    ld.v2.x,
-                    ld.v2.y,
-                    ld.is_two_sided,
-                    ld.front_sector_id,
-                    ld.back_sector_id,
-                    ld.special,
-                    ld.tag
-                );
+                write_linedef(&mut buf, ld);
             }
         }
 
         let _ = writeln!(buf, "--- END ---");
         buf
     }
+}
+
+fn write_linedef(buf: &mut String, ld: &ViewLinedef) {
+    let _ = writeln!(
+        buf,
+        "ld={} v1=({:.1},{:.1}) v2=({:.1},{:.1}) two_sided={} front_sector={} back_sector={:?} special={} tag={}",
+        ld.index,
+        ld.v1.x,
+        ld.v1.y,
+        ld.v2.x,
+        ld.v2.y,
+        ld.is_two_sided,
+        ld.front_sector_id,
+        ld.back_sector_id,
+        ld.special,
+        ld.tag
+    );
+}
+
+fn write_divline(buf: &mut String, dl: &ViewDivline) {
+    let _ = writeln!(
+        buf,
+        "divline: node={} origin=({:.1},{:.1}) dir=({:.1},{:.1})",
+        dl.index, dl.origin.x, dl.origin.y, dl.dir.x, dl.dir.y
+    );
+}
+
+fn write_sector(buf: &mut String, id: usize, s: &ViewSector) {
+    let _ = writeln!(
+        buf,
+        "sector={} floor={} ceil={} light={} special={} tag={}",
+        id, s.floor_height, s.ceiling_height, s.light_level, s.special, s.tag,
+    );
 }

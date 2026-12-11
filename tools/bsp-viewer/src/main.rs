@@ -9,7 +9,8 @@ use log::{error, info};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::io;
+use std::path::Path;
 use std::pin::Pin;
 use std::process::exit;
 use wad::WadData;
@@ -88,13 +89,22 @@ fn load_map(args: &Args, wad: &WadData) -> Pin<Box<LevelData>> {
     level_data
 }
 
+/// The IWAD with every PWAD; exits with the failing path when one cannot be read.
 fn load_wad(args: &Args) -> WadData {
-    let wad_path: PathBuf = args.iwad.clone().into();
-    let mut wad = WadData::new(&wad_path);
+    let iwad = Path::new(&args.iwad);
+    let mut wad = WadData::try_new(iwad).unwrap_or_else(|e| unreadable(iwad, &e));
     for pwad in &args.pwad {
-        wad.add_file(pwad.into());
+        let pwad = Path::new(pwad);
+        if let Err(e) = wad.try_add_file(pwad) {
+            unreadable(pwad, &e);
+        }
     }
     wad
+}
+
+fn unreadable(path: &Path, e: &io::Error) -> ! {
+    error!("cannot read {}: {e}", path.display());
+    exit(1);
 }
 
 #[derive(Serialize)]
@@ -117,7 +127,7 @@ struct SectorOutput {
     ceiling_height: f32,
     light_level: usize,
     tag: i16,
-    kind: u32,
+    special: u32,
 }
 
 fn cmd_stats(args: &Args) {
@@ -145,7 +155,14 @@ fn cmd_stats(args: &Args) {
 fn cmd_sectors(args: &Args) {
     let wad = load_wad(args);
     let level_data = load_map(args, &wad);
-    let sectors: Vec<SectorOutput> = level_data
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&sector_outputs(&level_data)).unwrap()
+    );
+}
+
+fn sector_outputs(level_data: &LevelData) -> Vec<SectorOutput> {
+    level_data
         .sectors
         .iter()
         .enumerate()
@@ -155,10 +172,9 @@ fn cmd_sectors(args: &Args) {
             ceiling_height: s.ceilingheight.to_f32(),
             light_level: s.lightlevel,
             tag: s.tag,
-            kind: encode_sector(s.special),
+            special: encode_sector(s.special),
         })
-        .collect();
-    println!("{}", serde_json::to_string_pretty(&sectors).unwrap());
+        .collect()
 }
 
 /// Subsector polygons by defect, counted as `cmd_diag` finds them.
@@ -314,23 +330,13 @@ fn polygon_area(verts: &[Vec2]) -> f32 {
 struct DumpOutput {
     map: String,
     vertices: Vec<[f32; 2]>,
-    sectors: Vec<DumpSector>,
+    sectors: Vec<SectorOutput>,
     subsectors: Vec<DumpSubsector>,
     linedefs: Vec<DumpLinedef>,
     segments: Vec<DumpSegment>,
     nodes: Vec<DumpNode>,
     sector_leaves: Vec<Vec<usize>>,
     carved_polygons: Vec<Vec<[f32; 2]>>,
-}
-
-#[derive(Serialize)]
-struct DumpSector {
-    id: usize,
-    floor_height: f32,
-    ceiling_height: f32,
-    light_level: usize,
-    tag: i16,
-    special: u32,
 }
 
 #[derive(Serialize)]
@@ -385,19 +391,7 @@ fn cmd_dump(args: &Args, cmd: &DumpCmd) {
     let output = DumpOutput {
         map: args.map.clone(),
         vertices: level_data.vertexes.iter().map(|v| [v.x, v.y]).collect(),
-        sectors: level_data
-            .sectors
-            .iter()
-            .enumerate()
-            .map(|(i, s)| DumpSector {
-                id: i,
-                floor_height: s.floorheight.to_f32(),
-                ceiling_height: s.ceilingheight.to_f32(),
-                light_level: s.lightlevel,
-                tag: s.tag,
-                special: encode_sector(s.special),
-            })
-            .collect(),
+        sectors: sector_outputs(&level_data),
         subsectors: level_data
             .subsectors
             .iter()
