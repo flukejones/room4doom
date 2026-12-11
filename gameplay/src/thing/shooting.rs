@@ -1112,21 +1112,16 @@ mod shooting_tests {
     /// independent of what the trace hits.
     #[test]
     fn gun_shot_spread_costs_two_extra_rng() {
+        let _g = rng_guard();
         let mut level = TestLevel::load("E1M1");
         let shooter = level.spawn(1056, -3616, MapObjKind::MT_PLAYER);
 
-        let accurate_cost = {
-            let _g = rng_guard();
-            let before = get_prndindex();
-            shooter.gun_shot(true, FixedT::from(2048), FixedT::ZERO, None);
-            get_prndindex().wrapping_sub(before)
-        };
-        let inaccurate_cost = {
-            let _g = rng_guard();
-            let before = get_prndindex();
-            shooter.gun_shot(false, FixedT::from(2048), FixedT::ZERO, None);
-            get_prndindex().wrapping_sub(before)
-        };
+        let before = get_prndindex();
+        shooter.gun_shot(true, FixedT::from(2048), FixedT::ZERO, None);
+        let accurate_cost = get_prndindex().wrapping_sub(before);
+        let before = get_prndindex();
+        shooter.gun_shot(false, FixedT::from(2048), FixedT::ZERO, None);
+        let inaccurate_cost = get_prndindex().wrapping_sub(before);
 
         assert_eq!(
             inaccurate_cost,
