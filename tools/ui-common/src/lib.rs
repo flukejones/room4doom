@@ -14,6 +14,7 @@ pub mod metrics;
 pub mod overlay;
 #[cfg(target_os = "macos")]
 pub mod pinch;
+pub mod pointer;
 pub mod splitter;
 pub mod virtual_list;
 pub mod widgets;

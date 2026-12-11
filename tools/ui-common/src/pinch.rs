@@ -14,6 +14,9 @@ use objc2_app_kit::{NSEvent, NSEventMask};
 use crate::appkit::ns_window;
 use crate::next_id;
 
+/// Smallest per-event zoom factor; a larger inward pinch would invert the zoom.
+const MIN_FACTOR: f32 = 0.01;
+
 #[derive(Clone)]
 pub struct Pinch {
     id: u64,
@@ -37,6 +40,11 @@ impl Pinch {
     pub fn subscription(&self) -> Subscription<f32> {
         Subscription::run_with(self.clone(), deltas)
     }
+}
+
+/// The zoom factor one magnification `delta` applies.
+pub fn factor(delta: f32) -> f32 {
+    (1. + delta).max(MIN_FACTOR)
 }
 
 impl Hash for Pinch {

@@ -108,20 +108,7 @@ impl shader::Program<Message> for MapCanvas<'_> {
                 delta,
             }) => {
                 let at = cursor.position_over(bounds)?;
-                let (delta, pixels) = match *delta {
-                    mouse::ScrollDelta::Lines {
-                        x,
-                        y,
-                    } => ([x, y], false),
-                    mouse::ScrollDelta::Pixels {
-                        x,
-                        y,
-                    } => ([x, y], true),
-                };
-                let wheel = PointerKind::Wheel {
-                    delta,
-                    pixels,
-                };
+                let wheel = PointerKind::Wheel(*delta);
                 Some(state.publish(wheel, local(at, bounds)).and_capture())
             }
             Event::Touch(touch::Event::FingerPressed {

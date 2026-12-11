@@ -3,27 +3,23 @@
 use std::mem;
 
 use iced::advanced::mouse::{Click, click};
+use iced::mouse::ScrollDelta;
 use iced::{Point, keyboard, mouse};
 use ui_common::appearance::CanvasColors;
+#[cfg(target_os = "macos")]
+use ui_common::pinch;
+use ui_common::pointer::{self, Scroll};
 
 use super::{MapCommand, MapTab};
 use crate::app::action::Action;
 use crate::app::session::Session;
-
-/// Pointer travel before a press becomes a drag, in logical pixels.
-const DRAG_SLOP: f32 = 3.;
-/// Logical pixels one wheel line scrolls.
-const LINE_WHEEL_PX: f32 = 40.;
-/// Smallest per-event pinch factor; a larger inward pinch would invert the zoom.
-#[cfg(target_os = "macos")]
-const PINCH_MIN: f32 = 0.01;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PointerKind {
     Press(mouse::Button),
     Release(mouse::Button),
     Move,
-    Wheel { delta: [f32; 2], pixels: bool },
+    Wheel(ScrollDelta),
     Leave,
 }
 
@@ -102,10 +98,7 @@ pub(super) fn pointer(
         PointerKind::Press(button) => press(tab, session, colours, button, pos, modifiers),
         PointerKind::Move => moved(tab, session, colours, pos),
         PointerKind::Release(_) => release(tab, session, colours, pos),
-        PointerKind::Wheel {
-            delta,
-            pixels,
-        } => wheel(tab, session, colours, delta, pixels, pos, modifiers),
+        PointerKind::Wheel(delta) => wheel(tab, session, colours, delta, pos, modifiers),
         PointerKind::Leave => {
             tab.document.gestures.hover_at = None;
             Action::None
@@ -180,7 +173,7 @@ fn moved(tab: &mut MapTab, session: &mut Session, colours: &CanvasColors, pos: [
             let travel = [x - gesture.start[0], y - gesture.start[1]];
             if gesture.dragging {
                 tab.dispatch(session, colours, &[drag])
-            } else if travel[0].abs() > DRAG_SLOP || travel[1].abs() > DRAG_SLOP {
+            } else if pointer::past_slop(travel) {
                 gesture.dragging = true;
                 let [sx, sy] = gesture.start;
                 let start = MapCommand::ToolDragStart(sx, sy, gesture.toggle);
@@ -227,18 +220,16 @@ fn wheel(
     tab: &mut MapTab,
     session: &mut Session,
     colours: &CanvasColors,
-    delta: [f32; 2],
-    pixels: bool,
+    delta: ScrollDelta,
     pos: [f32; 2],
     modifiers: keyboard::Modifiers,
 ) -> Action {
     if tab.document.trim.is_some() {
         return Action::None;
     }
-    let scale = if pixels { 1. } else { LINE_WHEEL_PX };
-    let [dx, dy] = [delta[0] * scale, delta[1] * scale];
     let [x, y] = pos;
     if modifiers.shift() {
+        let [dx, dy] = pointer::pixels(delta);
         let orbit = MapCommand::Orbit(dx, dy);
         if mem::replace(&mut tab.document.gestures.scroll_orbit, true) {
             return tab.dispatch(session, colours, &[orbit]);
@@ -246,10 +237,9 @@ fn wheel(
         return tab.dispatch(session, colours, &[MapCommand::OrbitStart(x, y), orbit]);
     }
     tab.document.gestures.scroll_orbit = false;
-    let command = if modifiers.control() || !pixels {
-        MapCommand::ZoomAt(dy, x, y)
-    } else {
-        MapCommand::Pan(dx, dy)
+    let command = match pointer::scroll(delta, modifiers) {
+        Scroll::Pan([dx, dy]) => MapCommand::Pan(dx, dy),
+        Scroll::Zoom(dy) => MapCommand::ZoomAt(dy, x, y),
     };
     tab.dispatch(session, colours, &[command])
 }
@@ -259,6 +249,6 @@ fn wheel(
 pub(super) fn pinch(tab: &mut MapTab, session: &mut Session, colours: &CanvasColors, delta: f32) {
     let damage = tab
         .editor
-        .handle_pinch((1. + delta).max(PINCH_MIN), tab.document.gestures.at);
+        .handle_pinch(pinch::factor(delta), tab.document.gestures.at);
     tab.apply(session, colours, damage);
 }

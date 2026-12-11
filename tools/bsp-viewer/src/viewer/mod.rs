@@ -17,19 +17,15 @@ use iced::mouse::ScrollDelta;
 use iced::widget::canvas::Cache;
 use query::DragTool;
 use ui_common::appearance::CanvasColors;
+#[cfg(target_os = "macos")]
+use ui_common::pinch;
+use ui_common::pointer::{self, Scroll};
 
-/// Pointer travel before a press becomes a drag, in logical pixels.
-const DRAG_SLOP: f32 = 3.;
-/// Logical pixels one wheel line scrolls.
-const LINE_WHEEL_PX: f32 = 40.;
 /// Zoom factor per scrolled logical pixel.
 const ZOOM_PER_PX: f32 = 1.002;
 /// Pixels per map unit, clamped.
 const MIN_ZOOM: f32 = 0.01;
 const MAX_ZOOM: f32 = 200.;
-/// Smallest per-event pinch factor; a larger inward pinch would invert the zoom.
-#[cfg(target_os = "macos")]
-const PINCH_MIN: f32 = 0.01;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MouseButton {
@@ -307,7 +303,7 @@ impl MapViewerApp {
             && let Some(mut drag) = self.drag
         {
             let delta = pos - drag.last;
-            drag.moved |= pos.distance(drag.start) > DRAG_SLOP;
+            drag.moved |= pointer::past_slop((pos - drag.start).to_array());
             if drag.moved && delta != Vec2::ZERO {
                 let start = self.screen_to_map(drag.start);
                 match drag.gesture {
@@ -385,26 +381,16 @@ impl MapViewerApp {
     }
     /// Trackpad scrolls pan; wheel lines and Ctrl-scrolls zoom about the cursor.
     pub fn scroll(&mut self, pos: Vec2, delta: ScrollDelta, modifiers: Modifiers) {
-        match delta {
-            ScrollDelta::Pixels {
-                x,
-                y,
-            } if !modifiers.control() => self.pan(Vec2::new(x, y)),
-            ScrollDelta::Pixels {
-                y,
-                ..
-            } => self.zoom_at(pos, ZOOM_PER_PX.powf(y)),
-            ScrollDelta::Lines {
-                y,
-                ..
-            } => self.zoom_at(pos, ZOOM_PER_PX.powf(y * LINE_WHEEL_PX)),
+        match pointer::scroll(delta, modifiers) {
+            Scroll::Pan(moved) => self.pan(Vec2::from_array(moved)),
+            Scroll::Zoom(dy) => self.zoom_at(pos, ZOOM_PER_PX.powf(dy)),
         }
     }
     /// Zoom by one pinch step about the pointer, or the view centre when it is outside.
     #[cfg(target_os = "macos")]
     pub fn pinch(&mut self, delta: f32) {
         let at = self.pointer.unwrap_or(self.viewport * 0.5);
-        self.zoom_at(at, (1. + delta).max(PINCH_MIN));
+        self.zoom_at(at, pinch::factor(delta));
     }
     fn pan(&mut self, delta: Vec2) {
         self.state.offset += delta;
