@@ -6,10 +6,13 @@ use ui_common::metrics::GAP;
 use ui_common::widgets::{primary_button, text_field};
 use ui_common::{Element, form};
 
-use super::{Control, Message as DialogMessage};
+use ui_common::virtual_list::ListScroll;
+
+use super::form::{Cx, Form, Reply};
+use super::{Control, DialogKind, Message as DialogMessage, scrolling};
 use crate::app::commands::AppCommand;
 
-pub(super) const NAME: widget::Id = widget::Id::new("dialog-new-map-name");
+const NAME: widget::Id = widget::Id::new("dialog-new-map-name");
 const INITIAL_NAME: &str = "MAP01";
 
 #[derive(Clone, Debug)]
@@ -28,25 +31,46 @@ impl From<Message> for DialogMessage {
     }
 }
 
-impl Default for NewMapDraft {
-    fn default() -> Self {
+impl NewMapDraft {
+    pub(super) fn open() -> Self {
         Self {
             name: Draft::new(INITIAL_NAME.to_owned()),
         }
     }
 }
 
-pub(super) fn update(draft: &mut NewMapDraft, message: Message) -> Option<AppCommand> {
-    match message {
-        Message::Name(text) => {
-            draft.name.edit(text);
-            None
+impl Form for NewMapDraft {
+    fn kind(&self) -> DialogKind {
+        DialogKind::NewMap
+    }
+
+    fn title(&self) -> String {
+        "New map".to_owned()
+    }
+
+    fn view<'a>(&'a self, _: &'a ListScroll) -> Element<'a, DialogMessage> {
+        scrolling(view(self))
+    }
+
+    fn update(&mut self, _: &mut Cx<'_>, control: Control) -> Reply {
+        let Control::NewMap(message) = control else {
+            return Reply::None;
+        };
+        match message {
+            Message::Name(text) => {
+                self.name.edit(text);
+                Reply::None
+            }
+            Message::Create => Reply::Run(AppCommand::NewMap(self.name.text().to_owned())),
         }
-        Message::Create => Some(AppCommand::NewMap(draft.name.text().to_owned())),
+    }
+
+    fn text_draft(&mut self, id: &widget::Id) -> Option<&mut Draft> {
+        (*id == NAME).then_some(&mut self.name)
     }
 }
 
-pub(super) fn view(draft: &NewMapDraft) -> Element<'_, DialogMessage> {
+fn view(draft: &NewMapDraft) -> Element<'_, DialogMessage> {
     let name = text_field(NAME, "", draft.name.text())
         .on_input(|text| DialogMessage::from(Message::Name(text)))
         .on_submit(DialogMessage::from(Message::Create));

@@ -1,6 +1,5 @@
 //! Asset choices for the picker and the wall and sector grids.
 
-use ui_common::draft::Draft;
 use wad::WadData;
 
 use super::{AssetPickerDraft, GfxEntry};
@@ -35,27 +34,9 @@ pub(crate) fn title(target: TexBrowseTarget) -> &'static str {
     }
 }
 
-pub(crate) fn populate(
-    picker: &mut AssetPickerDraft,
-    session: &mut Session,
-    target: TexBrowseTarget,
-    current: Option<String>,
-) -> bool {
-    if !session.ensure_gfx() {
-        return false;
-    }
-    picker.target = Some(target);
-    picker.current = current;
-    picker.filter = Draft::new(String::new());
-    rebuild_entries(picker, session);
-    true
-}
-
 pub(crate) fn rebuild_entries(picker: &mut AssetPickerDraft, session: &mut Session) {
     let filter = picker.filter.text().to_uppercase();
-    let Some(target) = picker.target else {
-        return;
-    };
+    let target = picker.target;
     if !session.ensure_gfx() {
         return;
     }

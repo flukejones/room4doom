@@ -2,7 +2,7 @@
 
 use ui_common::draft::Draft;
 
-use super::{Message, PreferencesDraft, PreferencesTab, PrefsField};
+use super::{Message, PreferencesDraft, PreferencesTab, PrefsField, PrefsTexts};
 use crate::app::preferences::SectorGradient;
 use crate::app::session::Session;
 use crate::defaults::launch_type_choices;
@@ -11,49 +11,34 @@ use crate::level_editor::state::Damage;
 
 const GRIDS: [i32; 7] = [1, 2, 4, 8, 16, 32, 64];
 
-pub(crate) fn begin(draft: &mut PreferencesDraft, session: &Session) {
+pub(crate) fn open(session: &Session) -> PreferencesDraft {
     let prefs = &session.prefs;
-    draft.tab = PreferencesTab::Settings;
-    for (field, value) in [
-        (PrefsField::Engine, prefs.engine_path.clone()),
-        (PrefsField::Iwad, prefs.iwad.display().to_string()),
-        (
-            PrefsField::HoverDelay,
-            prefs.preview_hover_delay_ms.to_string(),
-        ),
-        (
-            PrefsField::PreviewMinWidth,
-            prefs.wall_preview_min_w.to_string(),
-        ),
-        (
-            PrefsField::PreviewMinHeight,
-            prefs.wall_preview_min_h.to_string(),
-        ),
-        (
-            PrefsField::PreviewMaxWidth,
-            prefs.wall_preview_max_w.to_string(),
-        ),
-        (
-            PrefsField::PreviewMaxHeight,
-            prefs.wall_preview_max_h.to_string(),
-        ),
-    ] {
-        *draft.texts.get_mut(field) = Draft::new(value);
+    PreferencesDraft {
+        tab: PreferencesTab::Settings,
+        texts: PrefsTexts {
+            engine: Draft::new(prefs.engine_path.clone()),
+            iwad: Draft::new(prefs.iwad.display().to_string()),
+            hover_delay: Draft::new(prefs.preview_hover_delay_ms.to_string()),
+            min_width: Draft::new(prefs.wall_preview_min_w.to_string()),
+            min_height: Draft::new(prefs.wall_preview_min_h.to_string()),
+            max_width: Draft::new(prefs.wall_preview_max_w.to_string()),
+            max_height: Draft::new(prefs.wall_preview_max_h.to_string()),
+        },
+        launch_type: prefs.launch_type,
+        grid: prefs.grid,
+        nodes_format: prefs.nodes_format,
+        bsp_anim: prefs.bsp_anim,
+        light_anim: prefs.light_anim,
+        toolbar_position: prefs.toolbar_position,
+        preview_mode: prefs.preview_mode,
+        look: prefs.look(),
+        launch_choices: launch_type_choices(prefs.launch_type),
+        grid_choices: GRIDS
+            .into_iter()
+            .chain((!GRIDS.contains(&prefs.grid)).then_some(prefs.grid))
+            .map(|grid| (grid, grid.to_string()))
+            .collect(),
     }
-    draft.launch_type = prefs.launch_type;
-    draft.launch_choices = launch_type_choices(prefs.launch_type);
-    draft.grid = prefs.grid;
-    draft.grid_choices = GRIDS
-        .into_iter()
-        .chain((!GRIDS.contains(&prefs.grid)).then_some(prefs.grid))
-        .map(|grid| (grid, grid.to_string()))
-        .collect();
-    draft.nodes_format = prefs.nodes_format;
-    draft.bsp_anim = prefs.bsp_anim;
-    draft.light_anim = prefs.light_anim;
-    draft.toolbar_position = prefs.toolbar_position;
-    draft.preview_mode = prefs.preview_mode;
-    draft.look = prefs.look();
 }
 
 /// The sector colours to re-render after a change; the shell restyles theme changes itself.
@@ -105,10 +90,6 @@ fn restyle(before: SectorGradient, after: SectorGradient) -> Damage {
     } else {
         Damage::Restyle
     }
-}
-
-pub(crate) fn set_path(draft: &mut PreferencesDraft, field: PrefsField, path: String) {
-    draft.texts.get_mut(field).edit(path);
 }
 
 pub(crate) fn apply(

@@ -1,11 +1,11 @@
-//! Dialog windows: one open at a time, each with its drafts, persisted geometry and commands.
+//! Dialog windows: one open at a time, its form owning its draft, with persisted geometry.
 
 mod animations;
 pub(crate) mod asset_picker;
 mod audit;
 mod build_bsp;
 mod choose_map;
-mod drafts;
+mod form;
 mod geometry;
 mod new_map;
 mod preferences;
@@ -22,12 +22,14 @@ use iced::widget::scrollable::Viewport;
 use iced::widget::{self, Column, Widget as _, scrollable, space};
 use iced::{Length, Pixels, Point, Size, Task, window};
 use rfd::AsyncFileDialog;
+use serde::{Deserialize, Serialize};
+use ui_common::Element;
 use ui_common::appearance::CanvasColors;
-use ui_common::draft::{Draft, NumberField};
+use ui_common::draft::Draft;
+use ui_common::form::actions as form_actions;
 use ui_common::metrics::{DIALOG_TITLE_SIZE, GAP, PADDING};
 use ui_common::virtual_list::{ListScroll, scroll_to_index};
 use ui_common::widgets::{button, primary_button, scrollbar};
-use ui_common::{Element, form};
 
 use crate::app::Message as AppMessage;
 use crate::app::action::Action;
@@ -36,15 +38,19 @@ use crate::app::session::Session;
 use crate::level_editor::state::Damage;
 use crate::tabs::map_editor::MapTab;
 use crate::tabs::texture_editor;
-use asset_picker::actions::{self as picker_actions, TexBrowseTarget};
-use audit::actions as audit_actions;
-use drafts::DialogDrafts;
-use preferences::PrefsField;
-use preferences::actions as preference_actions;
-use remap::actions as remap_actions;
-use sector::actions as sector_actions;
-use wall::WallField;
-use wall::actions as wall_actions;
+use animations::AnimationsDraft;
+use asset_picker::AssetPickerDraft;
+use asset_picker::actions::TexBrowseTarget;
+use audit::AuditDraft;
+use build_bsp::BuildBspDraft;
+use choose_map::MapsDraft;
+use form::{Cx, Form, Reply};
+use new_map::NewMapDraft;
+use preferences::PreferencesDraft;
+use project_settings::ProjectSettingsDraft;
+use remap::RemapDraft;
+use sector::SectorDraft;
+use wall::WallDraft;
 
 /// WAD sidedef offsets and sector heights are 16-bit.
 const MAP_VALUES: RangeInclusive<i32> = -32768..=32767;
@@ -58,7 +64,8 @@ const TITLE_HEIGHT: f32 = 24.;
 /// Height `Dialogs::view` adds above the content of a dialog without Apply.
 const FRAME_HEIGHT: f32 = 2. * PADDING + TITLE_HEIGHT + GAP;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The key a dialog's window geometry is saved under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum DialogKind {
     MapList,
     Browser,
@@ -155,7 +162,9 @@ pub(crate) enum Control {
 }
 
 struct OpenDialog {
-    kind: DialogKind,
+    form: Box<dyn Form>,
+    /// The document the form was opened on; it means nothing to another.
+    document: u64,
     title: String,
     /// `None` until placed: the window's size needs its display's size, which a task reads.
     window: Option<window::Id>,
@@ -175,7 +184,6 @@ pub(crate) struct Dialogs {
     /// The window every dialog is placed beside and parented to.
     main: window::Id,
     open: Option<OpenDialog>,
-    drafts: DialogDrafts,
     /// The last generation handed out; a window or file pick answering an older one is stale.
     generation: u64,
     /// The main window's outer position, from its `Opened` and `Moved` events.
@@ -184,84 +192,11 @@ pub(crate) struct Dialogs {
     ratio: f32,
 }
 
-impl DialogKind {
-    pub(crate) fn has_apply(self, session: &Session) -> bool {
-        match self {
-            Self::Prefs | Self::WallEdit | Self::SectorEdit | Self::Animations => true,
-            Self::ProjectSettings => session.project.is_some(),
-            Self::MapList
-            | Self::Browser
-            | Self::Remap
-            | Self::BuildBsp
-            | Self::NewMap
-            | Self::Audit => false,
-        }
-    }
-}
-
-impl DialogRequest {
-    fn kind(&self) -> DialogKind {
-        match self {
-            Self::Animations => DialogKind::Animations,
-            Self::Preferences => DialogKind::Prefs,
-            Self::ProjectSettings => DialogKind::ProjectSettings,
-            Self::BuildBsp => DialogKind::BuildBsp,
-            Self::NewMap => DialogKind::NewMap,
-            Self::ChooseMap => DialogKind::MapList,
-            Self::Audit => DialogKind::Audit,
-            Self::Remap => DialogKind::Remap,
-            Self::Wall(_) => DialogKind::WallEdit,
-            Self::Sector(_) => DialogKind::SectorEdit,
-            Self::AssetPicker {
-                ..
-            } => DialogKind::Browser,
-        }
-    }
-
-    fn title(&self) -> String {
-        match self {
-            Self::Animations => "Animations".to_owned(),
-            Self::Preferences => "Preferences".to_owned(),
-            Self::ProjectSettings => "Project settings".to_owned(),
-            Self::BuildBsp => "Build BSP".to_owned(),
-            Self::NewMap => "New map".to_owned(),
-            Self::ChooseMap => "Choose map".to_owned(),
-            Self::Audit => "Map audit".to_owned(),
-            Self::Remap => "Remap".to_owned(),
-            Self::Wall(index) => format!("Wall editor · Line {index}"),
-            Self::Sector(index) => format!("Sector editor · Sector {index}"),
-            Self::AssetPicker {
-                target,
-                ..
-            } => picker_actions::title(*target).to_owned(),
-        }
-    }
-}
-
-impl Control {
-    fn dialog(&self) -> DialogKind {
-        match self {
-            Self::ChooseMap(_) => DialogKind::MapList,
-            Self::Browse(PathField::Engine | PathField::Iwad) | Self::Prefs(_) => DialogKind::Prefs,
-            Self::Browse(PathField::ProjectIwad) | Self::Project(_) => DialogKind::ProjectSettings,
-            Self::Picker(_) => DialogKind::Browser,
-            Self::Remap(_) => DialogKind::Remap,
-            Self::Wall(_) => DialogKind::WallEdit,
-            Self::Sector(_) => DialogKind::SectorEdit,
-            Self::BuildBsp(_) => DialogKind::BuildBsp,
-            Self::NewMap(_) => DialogKind::NewMap,
-            Self::Audit(_) => DialogKind::Audit,
-            Self::Animations(_) => DialogKind::Animations,
-        }
-    }
-}
-
 impl Dialogs {
     pub(crate) fn new(main: window::Id) -> Self {
         Self {
             main,
             open: None,
-            drafts: DialogDrafts::default(),
             generation: 0,
             main_position: None,
             ratio: 1.,
@@ -279,8 +214,30 @@ impl Dialogs {
             .map(|open| open.title.as_str())
     }
 
-    fn kind(&self) -> Option<DialogKind> {
-        self.open.as_ref().map(|open| open.kind)
+    /// The open dialog, unless it belongs to a document that has since closed.
+    fn current(&mut self, session: &Session) -> Option<&mut OpenDialog> {
+        self.open
+            .as_mut()
+            .filter(|open| open.document == session.document_generation)
+    }
+
+    /// Run `act` on the current dialog's form.
+    fn with_form<R>(
+        &mut self,
+        session: &mut Session,
+        map: &mut MapTab,
+        act: impl FnOnce(&mut dyn Form, &mut Cx<'_>) -> R,
+    ) -> Option<R> {
+        let ratio = self.ratio;
+        let open = self.current(session)?;
+        Some(act(
+            open.form.as_mut(),
+            &mut Cx {
+                session,
+                map,
+                ratio,
+            },
+        ))
     }
 
     /// Close the open dialog keeping its edits, then open `request` beside the main window.
@@ -292,27 +249,31 @@ impl Dialogs {
         colours: &CanvasColors,
     ) -> Task<AppMessage> {
         let closed = self.end(session, map, colours);
-        let kind = request.kind();
-        let title = request.title();
-        if !self.populate(request, session, map) {
+        let document = session.document_generation;
+        let mut cx = Cx {
+            session,
+            map,
+            ratio: self.ratio,
+        };
+        let Some(form) = open_form(request, &mut cx) else {
             return closed;
-        }
+        };
         self.generation = self
             .generation
             .checked_add(1)
             .expect("dialog generation exhausted");
         let generation = self.generation;
-        let reveal = self.active_entry(kind);
         self.open = Some(OpenDialog {
-            kind,
-            title,
+            title: form.title(),
+            reveal: form.active_entry(),
+            form,
+            document,
             window: None,
             display: None,
             position: None,
             generation,
             list: ListScroll::default(),
             list_width: 0.,
-            reveal,
         });
         let main = self.main;
         let placed = window::position(main).then(move |position| {
@@ -325,62 +286,6 @@ impl Dialogs {
             })
         });
         Task::batch([closed, placed])
-    }
-
-    fn populate(&mut self, request: DialogRequest, session: &mut Session, map: &MapTab) -> bool {
-        let drafts = &mut self.drafts;
-        let editor = &map.editor;
-        match request {
-            DialogRequest::Animations => {
-                if !session.ensure_assets() {
-                    return false;
-                }
-                drafts
-                    .animations
-                    .begin(session.assets.as_ref().expect("ensured above"));
-            }
-            DialogRequest::Preferences => preference_actions::begin(&mut drafts.prefs, session),
-            DialogRequest::ProjectSettings => {
-                project_settings::populate(&mut drafts.project, session);
-            }
-            DialogRequest::BuildBsp | DialogRequest::NewMap => {}
-            DialogRequest::ChooseMap => drafts.maps.maps.clone_from(&session.wad_maps),
-            DialogRequest::Audit => audit_actions::refresh(&mut drafts.audit, editor),
-            DialogRequest::Remap => remap_actions::populate(&mut drafts.remap, session, editor),
-            DialogRequest::Wall(index) => {
-                return wall_actions::open(&mut drafts.wall, session, editor, index, self.ratio);
-            }
-            DialogRequest::Sector(index) => {
-                return sector_actions::open(
-                    &mut drafts.sector,
-                    session,
-                    editor,
-                    index,
-                    self.ratio,
-                );
-            }
-            DialogRequest::AssetPicker {
-                target,
-                current,
-            } => return picker_actions::populate(&mut drafts.picker, session, target, current),
-        }
-        true
-    }
-
-    fn active_entry(&self, kind: DialogKind) -> Option<usize> {
-        match kind {
-            DialogKind::Browser => self.drafts.picker.active_index,
-            DialogKind::WallEdit => self.drafts.wall.active_index,
-            DialogKind::SectorEdit => self.drafts.sector.active_index,
-            DialogKind::MapList
-            | DialogKind::Remap
-            | DialogKind::Prefs
-            | DialogKind::ProjectSettings
-            | DialogKind::BuildBsp
-            | DialogKind::NewMap
-            | DialogKind::Audit
-            | DialogKind::Animations => None,
-        }
     }
 
     pub(crate) fn update(
@@ -419,7 +324,8 @@ impl Dialogs {
                 id,
                 delta,
             } => {
-                self.draft_step(session, map, colours, &id, delta);
+                let damage = self.with_form(session, map, |form, cx| form.step(cx, &id, delta));
+                map.apply(session, colours, damage.unwrap_or(Damage::None));
                 Action::None
             }
             Message::Scrolled(viewport) => self.scrolled(viewport),
@@ -434,10 +340,7 @@ impl Dialogs {
                 self.picked(session, field, generation, resources, &path);
                 Action::None
             }
-            Message::Control(control) if self.kind() == Some(control.dialog()) => {
-                self.control(session, map, colours, control)
-            }
-            Message::Control(_) => Action::None,
+            Message::Control(control) => self.control(session, map, colours, control),
         }
     }
 
@@ -461,20 +364,8 @@ impl Dialogs {
         map: &mut MapTab,
         colours: &CanvasColors,
     ) {
-        let damage = match self.kind() {
-            Some(DialogKind::WallEdit) => {
-                wall_actions::commit(&mut self.drafts.wall, session, &mut map.editor)
-            }
-            Some(DialogKind::SectorEdit) => {
-                sector_actions::commit(&mut self.drafts.sector, session, &mut map.editor)
-            }
-            Some(DialogKind::BuildBsp) => {
-                self.drafts.build_bsp.interval.commit();
-                Damage::None
-            }
-            _ => Damage::None,
-        };
-        map.apply(session, colours, damage);
+        let damage = self.with_form(session, map, |form, cx| form.commit(cx));
+        map.apply(session, colours, damage.unwrap_or(Damage::None));
     }
 
     /// A close request: commit the typed values, keep the edits and close; Preferences drops its preview.
@@ -495,16 +386,10 @@ impl Dialogs {
         map: &mut MapTab,
         colours: &CanvasColors,
     ) -> Task<AppMessage> {
-        let present = match self.kind() {
-            Some(DialogKind::WallEdit) => {
-                wall_actions::reread(&mut self.drafts.wall, session, &map.editor)
-            }
-            Some(DialogKind::SectorEdit) => {
-                sector_actions::reread(&mut self.drafts.sector, session, &map.editor)
-            }
-            _ => true,
-        };
-        if present {
+        if self
+            .with_form(session, map, |form, cx| form.follow_map(cx))
+            .unwrap_or(true)
+        {
             Task::none()
         } else {
             self.close(session, map, colours, true)
@@ -519,62 +404,26 @@ impl Dialogs {
         colours: &CanvasColors,
         keep: bool,
     ) -> Task<AppMessage> {
+        let damage = self.with_form(session, map, |form, cx| form.close(cx, keep));
+        map.apply(session, colours, damage.unwrap_or(Damage::None));
         let Some(open) = self.open.take() else {
             return Task::none();
         };
-        let editor = &mut map.editor;
-        let damage = match open.kind {
-            DialogKind::WallEdit if keep => {
-                wall_actions::apply(&mut self.drafts.wall, session, editor)
-            }
-            DialogKind::WallEdit => wall_actions::cancel(&mut self.drafts.wall, session, editor),
-            DialogKind::SectorEdit if keep => {
-                sector_actions::apply(&mut self.drafts.sector, session, editor)
-            }
-            DialogKind::SectorEdit => {
-                sector_actions::cancel(&mut self.drafts.sector, session, editor)
-            }
-            DialogKind::Prefs => preference_actions::close(session),
-            DialogKind::MapList
-            | DialogKind::Browser
-            | DialogKind::Remap
-            | DialogKind::ProjectSettings
-            | DialogKind::BuildBsp
-            | DialogKind::NewMap
-            | DialogKind::Audit
-            | DialogKind::Animations => Damage::None,
-        };
-        map.apply(session, colours, damage);
         session.save_prefs();
         open.window.map_or_else(Task::none, window::close)
     }
 
     fn apply(&mut self, session: &mut Session, map: &mut MapTab, colours: &CanvasColors) -> Action {
         self.commit_draft(session, map, colours);
-        match self.kind() {
-            Some(DialogKind::Animations) => match self.drafts.animations.parse() {
-                Ok(definitions) => {
-                    let applied = texture_editor::Message::ApplyAnimations(definitions);
-                    let closed = self.close(session, map, colours, true);
-                    return Action::Batch(vec![Action::Textures(applied), Action::Task(closed)]);
-                }
-                Err(error) => {
-                    self.drafts.animations.error = error;
-                    return Action::None;
-                }
-            },
-            Some(DialogKind::Prefs) => {
-                let damage =
-                    preference_actions::apply(&self.drafts.prefs, session, &mut map.editor);
-                map.apply(session, colours, damage);
-            }
-            Some(DialogKind::ProjectSettings) => {
-                project_settings::apply(&self.drafts.project, session);
-                map.apply(session, colours, Damage::Edited);
-            }
-            _ => {}
-        }
-        Action::Task(self.close(session, map, colours, true))
+        let Some((damage, action)) = self
+            .with_form(session, map, |form, cx| form.apply(cx))
+            .flatten()
+        else {
+            return Action::None;
+        };
+        map.apply(session, colours, damage);
+        let closed = self.close(session, map, colours, true);
+        batch([action, Action::Task(closed)])
     }
 
     fn control(
@@ -584,55 +433,20 @@ impl Dialogs {
         colours: &CanvasColors,
         control: Control,
     ) -> Action {
-        let before = self.kind().and_then(|kind| self.active_entry(kind));
-        let drafts = &mut self.drafts;
-        let editor = &mut map.editor;
-        let (damage, action) = match control {
-            Control::ChooseMap(index) => {
-                let command = choose_map::chosen(&drafts.maps, index);
-                return self.run(session, map, colours, command);
-            }
-            Control::Browse(field) => return self.browse(session, field),
-            Control::Picker(message) => {
-                match asset_picker::update(&mut drafts.picker, session, message) {
-                    Some((target, name)) => return self.pick(session, map, colours, target, name),
-                    None => (Damage::None, Action::None),
-                }
-            }
-            Control::Remap(message) => (
-                remap::update(&mut drafts.remap, session, editor, message),
-                Action::None,
-            ),
-            Control::Prefs(message) => (
-                preference_actions::update(&mut drafts.prefs, session, message),
-                Action::None,
-            ),
-            Control::Wall(message) => wall::update(&mut drafts.wall, session, editor, message),
-            Control::Sector(message) => {
-                sector::update(&mut drafts.sector, session, editor, message)
-            }
-            Control::Project(message) => {
-                project_settings::update(&mut drafts.project, message);
-                (Damage::None, Action::None)
-            }
-            Control::BuildBsp(message) => {
-                let command = build_bsp::update(&mut drafts.build_bsp, message);
-                return self.run(session, map, colours, command);
-            }
-            Control::NewMap(message) => {
-                let command = new_map::update(&mut drafts.new_map, message);
-                return self.run(session, map, colours, command);
-            }
-            Control::Audit(message) => (
-                audit::update(&mut drafts.audit, editor, message),
-                Action::None,
-            ),
-            Control::Animations(message) => {
-                drafts.animations.update(message);
-                (Damage::None, Action::None)
-            }
+        let before = self.active_entry();
+        let Some(reply) = self.with_form(session, map, |form, cx| form.update(cx, control)) else {
+            return Action::None;
         };
-        map.apply(session, colours, damage);
+        let action = match reply {
+            Reply::None => Action::None,
+            Reply::Edited(damage, action) => {
+                map.apply(session, colours, damage);
+                action
+            }
+            Reply::Run(command) => return self.run(session, map, colours, command),
+            Reply::Pick(target, name) => return self.pick(session, map, colours, target, name),
+            Reply::Browse(field) => return self.browse(session, field),
+        };
         batch([action, self.follow(before)])
     }
 
@@ -641,11 +455,8 @@ impl Dialogs {
         session: &mut Session,
         map: &mut MapTab,
         colours: &CanvasColors,
-        command: Option<AppCommand>,
+        command: AppCommand,
     ) -> Action {
-        let Some(command) = command else {
-            return Action::None;
-        };
         let closed = self.close(session, map, colours, true);
         Action::Batch(vec![Action::Command(command), Action::Task(closed)])
     }
@@ -671,9 +482,7 @@ impl Dialogs {
     fn heal(&mut self, session: &mut Session, map: &mut MapTab, colours: &CanvasColors) {
         let damage = map.editor.heal_geometry();
         map.apply(session, colours, damage);
-        if self.kind() == Some(DialogKind::Audit) {
-            audit_actions::refresh(&mut self.drafts.audit, &map.editor);
-        }
+        self.with_form(session, map, |form, cx| form.healed(&cx.map.editor));
     }
 
     fn nudge(
@@ -685,133 +494,50 @@ impl Dialogs {
         y: i32,
         coarse: bool,
     ) {
-        if self.kind() != Some(DialogKind::WallEdit) {
-            return;
-        }
         self.commit_draft(session, map, colours);
-        let damage = wall_actions::nudge(
-            &mut self.drafts.wall,
-            session,
-            &mut map.editor,
-            x,
-            y,
-            coarse,
-        );
-        map.apply(session, colours, damage);
+        let damage = self.with_form(session, map, |form, cx| form.nudge(cx, x, y, coarse));
+        map.apply(session, colours, damage.unwrap_or(Damage::None));
     }
 
     fn draft_undo(&mut self, session: &mut Session, id: &widget::Id) -> Action {
-        let Some(kind) = self.kind() else {
+        let before = self.active_entry();
+        let Some(open) = self.current(session) else {
             return Action::None;
         };
-        let before = self.active_entry(kind);
-        if let Some(field) = self.number_field(kind, id) {
+        let form = open.form.as_mut();
+        if let Some(field) = form.number_field(id) {
             field.undo();
-        } else if self.text_draft(kind, id).is_some_and(Draft::undo) {
-            self.refilter(kind, session);
+        } else if form.text_draft(id).is_some_and(Draft::undo) {
+            form.refilter(session);
         }
         self.follow(before)
     }
 
     fn draft_redo(&mut self, session: &mut Session, id: &widget::Id) -> Action {
-        let Some(kind) = self.kind() else {
+        let before = self.active_entry();
+        let Some(open) = self.current(session) else {
             return Action::None;
         };
-        let before = self.active_entry(kind);
-        if self.text_draft(kind, id).is_some_and(Draft::redo) {
-            self.refilter(kind, session);
+        let form = open.form.as_mut();
+        if form.text_draft(id).is_some_and(Draft::redo) {
+            form.refilter(session);
         }
         self.follow(before)
     }
 
-    fn draft_step(
-        &mut self,
-        session: &mut Session,
-        map: &mut MapTab,
-        colours: &CanvasColors,
-        id: &widget::Id,
-        delta: i32,
-    ) {
-        let editor = &mut map.editor;
-        let damage = match self.kind() {
-            Some(DialogKind::WallEdit) => WallField::from_id(id).map_or(Damage::None, |field| {
-                wall_actions::step(&mut self.drafts.wall, session, editor, field, delta)
-            }),
-            Some(DialogKind::SectorEdit) => sector::slot_of(id).map_or(Damage::None, |slot| {
-                sector_actions::step(&mut self.drafts.sector, session, editor, slot, delta)
-            }),
-            Some(DialogKind::BuildBsp) if *id == build_bsp::INTERVAL => {
-                self.drafts.build_bsp.interval.step(delta);
-                Damage::None
-            }
-            _ => Damage::None,
-        };
-        map.apply(session, colours, damage);
-    }
-
-    fn number_field(&mut self, kind: DialogKind, id: &widget::Id) -> Option<&mut NumberField> {
-        let drafts = &mut self.drafts;
-        match kind {
-            DialogKind::WallEdit => {
-                WallField::from_id(id).map(|field| drafts.wall.fields.get_mut(field))
-            }
-            DialogKind::SectorEdit => sector::slot_of(id).map(|slot| drafts.sector.height(slot)),
-            DialogKind::BuildBsp => {
-                (*id == build_bsp::INTERVAL).then_some(&mut drafts.build_bsp.interval)
-            }
-            DialogKind::MapList
-            | DialogKind::Browser
-            | DialogKind::Remap
-            | DialogKind::Prefs
-            | DialogKind::ProjectSettings
-            | DialogKind::NewMap
-            | DialogKind::Audit
-            | DialogKind::Animations => None,
-        }
-    }
-
-    fn text_draft(&mut self, kind: DialogKind, id: &widget::Id) -> Option<&mut Draft> {
-        let drafts = &mut self.drafts;
-        match kind {
-            DialogKind::Browser => {
-                (*id == asset_picker::FILTER).then_some(&mut drafts.picker.filter)
-            }
-            DialogKind::Prefs => {
-                PrefsField::from_id(id).map(|field| drafts.prefs.texts.get_mut(field))
-            }
-            DialogKind::ProjectSettings => {
-                (*id == project_settings::IWAD).then_some(&mut drafts.project.iwad_path)
-            }
-            DialogKind::NewMap => (*id == new_map::NAME).then_some(&mut drafts.new_map.name),
-            DialogKind::Remap => {
-                remap::row_of(&drafts.remap, id).map(|row| &mut drafts.remap.rows[row].to)
-            }
-            DialogKind::Animations => drafts.animations.draft(id),
-            DialogKind::MapList
-            | DialogKind::WallEdit
-            | DialogKind::SectorEdit
-            | DialogKind::BuildBsp
-            | DialogKind::Audit => None,
-        }
-    }
-
-    fn refilter(&mut self, kind: DialogKind, session: &mut Session) {
-        if kind == DialogKind::Browser {
-            picker_actions::rebuild_entries(&mut self.drafts.picker, session);
-        }
+    fn active_entry(&self) -> Option<usize> {
+        self.open.as_ref()?.form.active_entry()
     }
 
     fn follow(&mut self, before: Option<usize>) -> Action {
-        let Some(kind) = self.kind() else {
+        let Some(open) = &mut self.open else {
             return Action::None;
         };
-        let after = self.active_entry(kind);
+        let after = open.form.active_entry();
         if after == before {
             return Action::None;
         }
-        if let Some(open) = &mut self.open {
-            open.reveal = after;
-        }
+        open.reveal = after;
         self.reveal()
     }
 
@@ -836,7 +562,6 @@ impl Dialogs {
     }
 
     fn scrolled(&mut self, viewport: Viewport) -> Action {
-        let active = self.kind().and_then(|kind| self.active_entry(kind));
         let Some(open) = &mut self.open else {
             return Action::None;
         };
@@ -845,7 +570,7 @@ impl Dialogs {
         if open.list_width > 0.
             && asset_picker::columns(open.list_width) != asset_picker::columns(width)
         {
-            open.reveal = active;
+            open.reveal = open.form.active_entry();
         }
         open.list.on_scroll(viewport);
         open.list_width = width;
@@ -885,61 +610,44 @@ impl Dialogs {
         resources: u64,
         path: &Path,
     ) {
-        let current = self
-            .open
-            .as_ref()
-            .is_some_and(|open| open.generation == generation);
-        if !current || session.resource_generation != resources {
+        let Some(open) = self
+            .current(session)
+            .filter(|open| open.generation == generation)
+            .filter(|_| session.resource_generation == resources)
+        else {
             log::warn!("file choice ignored: its dialog or the resources changed meanwhile");
             return;
-        }
-        let value = path.display().to_string();
-        let prefs = &mut self.drafts.prefs;
-        match field {
-            PathField::Engine => preference_actions::set_path(prefs, PrefsField::Engine, value),
-            PathField::Iwad => preference_actions::set_path(prefs, PrefsField::Iwad, value),
-            PathField::ProjectIwad => self.drafts.project.iwad_path.edit(value),
-        }
+        };
+        open.form.picked(field, path.display().to_string());
     }
 
-    /// Only Preferences outlives the document; the live editors' sessions belong to the old one.
+    /// Only Preferences outlives the document; a live editor's run belongs to the old one.
     pub(crate) fn document_changed(&mut self, session: &Session) -> Task<AppMessage> {
-        self.drafts.wall.edit = None;
-        self.drafts.sector.edit = None;
-        let Some(open) = self.open.take_if(|open| open.kind != DialogKind::Prefs) else {
+        let Some(open) = &mut self.open else {
             return Task::none();
         };
+        if open.form.outlives_document() {
+            open.document = session.document_generation;
+            return Task::none();
+        }
+        let window = open.window;
+        self.open = None;
         session.save_prefs();
-        open.window.map_or_else(Task::none, window::close)
+        window.map_or_else(Task::none, window::close)
     }
 
-    pub(crate) fn view<'a>(&'a self, session: &'a Session) -> Element<'a, Message> {
+    pub(crate) fn view(&self) -> Element<'_, Message> {
         let Some(open) = &self.open else {
             return space().boxed();
-        };
-        let drafts = &self.drafts;
-        let list = &open.list;
-        let content = match open.kind {
-            DialogKind::MapList => choose_map::view(&drafts.maps),
-            DialogKind::Browser => asset_picker::view(&drafts.picker, list),
-            DialogKind::WallEdit => wall::view(&drafts.wall, list),
-            DialogKind::SectorEdit => sector::view(&drafts.sector, list),
-            DialogKind::Prefs => preferences::view(&drafts.prefs),
-            DialogKind::Audit => audit::view(&drafts.audit, list),
-            DialogKind::Remap => scrolling(remap::view(&drafts.remap)),
-            DialogKind::ProjectSettings => scrolling(project_settings::view(&drafts.project)),
-            DialogKind::BuildBsp => scrolling(build_bsp::view(&drafts.build_bsp)),
-            DialogKind::NewMap => scrolling(new_map::view(&drafts.new_map)),
-            DialogKind::Animations => scrolling(animations::view(&drafts.animations)),
         };
         let heading = widget::text(open.title.as_str())
             .size(DIALOG_TITLE_SIZE)
             .line_height(Pixels(TITLE_HEIGHT));
-        let mut body = vec![heading.boxed(), content];
-        if open.kind.has_apply(session) {
+        let mut body = vec![heading.boxed(), open.form.view(&open.list)];
+        if open.form.has_apply() {
             let cancel = button("Cancel").on_press(Message::Cancel);
             let apply = primary_button("Apply").on_press(Message::Apply);
-            body.push(form::actions([cancel.boxed(), apply.boxed()]));
+            body.push(form_actions([cancel.boxed(), apply.boxed()]));
         }
         Column::with_children(body)
             .spacing(GAP)
@@ -948,6 +656,26 @@ impl Dialogs {
             .height(Length::Fill)
             .boxed()
     }
+}
+
+/// The form `request` opens on, or `None` when what it edits or shows cannot load.
+fn open_form(request: DialogRequest, cx: &mut Cx<'_>) -> Option<Box<dyn Form>> {
+    Some(match request {
+        DialogRequest::Animations => Box::new(AnimationsDraft::open(cx.session)?),
+        DialogRequest::Preferences => Box::new(PreferencesDraft::open(cx.session)),
+        DialogRequest::ProjectSettings => Box::new(ProjectSettingsDraft::open(cx.session)),
+        DialogRequest::BuildBsp => Box::new(BuildBspDraft::open(cx.map)),
+        DialogRequest::NewMap => Box::new(NewMapDraft::open()),
+        DialogRequest::ChooseMap => Box::new(MapsDraft::open(cx.session)),
+        DialogRequest::Audit => Box::new(AuditDraft::open(&cx.map.editor)),
+        DialogRequest::Remap => Box::new(RemapDraft::open(cx.session, &cx.map.editor)),
+        DialogRequest::Wall(index) => Box::new(WallDraft::open(cx, index)?),
+        DialogRequest::Sector(index) => Box::new(SectorDraft::open(cx, index)?),
+        DialogRequest::AssetPicker {
+            target,
+            current,
+        } => Box::new(AssetPickerDraft::open(cx.session, target, current)?),
+    })
 }
 
 /// A short form scrolls when the window is shorter than it.
@@ -987,6 +715,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::app::preferences::EditorPreferences;
     use crate::level_editor::LevelEditorState;
+    use wall::WallField;
 
     pub(super) struct Fixture {
         pub(super) dialogs: Dialogs,
@@ -1063,8 +792,11 @@ pub(crate) mod tests {
             size: Size,
             inspect: impl FnOnce(Simulator<'_, Message>) -> R,
         ) -> R {
-            let view = self.dialogs.view(&self.session);
-            inspect(Simulator::with_size(Settings::default(), size, view))
+            inspect(Simulator::with_size(
+                Settings::default(),
+                size,
+                self.dialogs.view(),
+            ))
         }
 
         pub(super) fn laid_out(&self, size: Size, text: &str) -> bool {
@@ -1092,6 +824,14 @@ pub(crate) mod tests {
                 .into_iter()
                 .map(|message| self.send(message))
                 .collect()
+        }
+
+        /// Type `value` into the wall editor's X offset without committing it.
+        pub(super) fn type_offset(&mut self, value: i32) {
+            self.send(Message::from(wall::Message::Input(
+                WallField::OffsetX,
+                value.to_string(),
+            )));
         }
     }
 
@@ -1155,10 +895,7 @@ pub(crate) mod tests {
         let dialog = fixture.open(DialogRequest::Wall(slot));
 
         let typed = offset + 4;
-        fixture.send(Message::from(wall::Message::Input(
-            WallField::OffsetX,
-            typed.to_string(),
-        )));
+        fixture.type_offset(typed);
         assert_eq!(
             x_offset(&fixture.map.editor, line),
             offset,
@@ -1188,12 +925,8 @@ pub(crate) mod tests {
     fn a_draft_step_for_no_field_of_the_dialog_commits_nothing() {
         let mut fixture = Fixture::doom1();
         let (line, offset, slot) = one_sided_line(&fixture.map.editor);
-        fixture.open(DialogRequest::Wall(slot));
-        let typed = (offset + 4).to_string();
-        fixture.send(Message::from(wall::Message::Input(
-            WallField::OffsetX,
-            typed.clone(),
-        )));
+        let dialog = fixture.open(DialogRequest::Wall(slot));
+        fixture.type_offset(offset + 4);
 
         fixture.send(Message::DraftStep {
             id: widget::Id::new("not-a-dialog-field"),
@@ -1205,12 +938,35 @@ pub(crate) mod tests {
             offset,
             "the line keeps its offset"
         );
-        let field = fixture
-            .dialogs
-            .drafts
-            .wall
-            .fields
-            .get_mut(WallField::OffsetX);
-        assert_eq!(field.text(), typed, "the typed offset stays pending");
+        fixture.send(Message::Window(dialog, window::Event::CloseRequested));
+        assert_eq!(
+            x_offset(&fixture.map.editor, line),
+            offset + 4,
+            "the typed offset stayed pending until the close"
+        );
+    }
+
+    #[test]
+    fn a_wall_editor_of_a_replaced_map_leaves_the_new_map_alone() {
+        let mut fixture = Fixture::doom1();
+        let (_, offset, slot) = one_sided_line(&fixture.map.editor);
+        fixture.open(DialogRequest::Wall(slot));
+        fixture.type_offset(offset + 12);
+        fixture.send(Message::from(wall::Message::Submit));
+
+        let wad = WadData::new(&test_utils::doom1_wad_path());
+        let replacement = import_wad_map(&wad, "E1M2").expect("E1M2 imports from doom1.wad");
+        fixture.map.editor.load_map(replacement.clone(), "E1M2");
+        fixture.session.reset_map();
+        fixture.type_offset(offset + 16);
+        fixture.send(Message::from(wall::Message::Submit));
+        fixture.send(Message::Cancel);
+
+        assert_eq!(fixture.map.editor.map.as_ref(), Some(&replacement));
+        assert_eq!(fixture.map.editor.undo(), Damage::None);
+        assert!(
+            fixture.dialogs.open.is_none(),
+            "Cancel still closes the window"
+        );
     }
 }

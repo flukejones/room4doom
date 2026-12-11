@@ -5,10 +5,11 @@ use editor_core::{EditorMap, LineDef, LineKey, Name8, Sector, SectorKey, SideDef
 use iced::Size;
 use ui_common::draft::NumberField;
 
-use super::{BandRect, FIELDS, WallDraft, WallField};
+use super::{BandRect, FIELDS, WallDraft, WallField, WallFields};
 use crate::app::session::Session;
 use crate::dialogs::MAP_VALUES;
 use crate::dialogs::asset_picker::actions::{entry_index, texture_entries};
+use crate::dialogs::form::Cx;
 use crate::gfx::{WallBand, render_wall};
 use crate::level_editor::LevelEditorState;
 use crate::level_editor::preview::side_bands_tagged;
@@ -42,76 +43,69 @@ struct LineState {
 }
 
 pub(crate) struct WallEditDraft {
-    document: u64,
-    line: LineKey,
+    pub(super) line: LineKey,
     state: LineState,
 }
 
-pub(crate) fn open(
-    wall: &mut WallDraft,
-    session: &mut Session,
-    editor: &LevelEditorState,
-    index: i32,
-    ratio: f32,
-) -> bool {
+/// The editor of line slot `index`; `None` when the line or the graphics are missing.
+pub(crate) fn open(cx: &mut Cx<'_>, index: i32) -> Option<WallDraft> {
+    let Cx {
+        session,
+        map,
+        ratio,
+    } = cx;
     if !session.ensure_gfx() {
-        return false;
+        return None;
     }
-    let Some((key, state)) = editor.map.as_ref().and_then(|m| {
+    let editor = &map.editor;
+    let (line, state) = editor.map.as_ref().and_then(|m| {
         let key = m.lines.key_at_slot(u32::try_from(index).ok()?)?;
         Some((key, read_line(m, key)?))
-    }) else {
-        return false;
-    };
+    })?;
     let Session {
         gfx,
         assets,
         wad_data,
         ..
-    } = session;
-    wall.textures = texture_entries(
+    } = &mut **session;
+    let textures = texture_entries(
         gfx.as_mut().expect("ensured above"),
         assets.as_ref().expect("ensured above"),
         wad_data.as_ref().expect("ensured above"),
         "",
     );
-    wall.back = false;
-    wall.has_back = state.back.is_some();
-    wall.ratio = ratio;
-    wall.selected_slot = default_slot_for(editor, key, false);
-    wall.edit = Some(WallEditDraft {
-        document: session.document_generation,
-        line: key,
-        state,
-    });
-    show(wall, session, editor);
-    true
+    let mut wall = WallDraft {
+        back: false,
+        has_back: state.back.is_some(),
+        image: None,
+        size: Size::ZERO,
+        ratio: *ratio,
+        bands: Vec::new(),
+        selected_slot: default_slot_for(editor, line, false),
+        textures,
+        active_index: None,
+        fields: WallFields::default(),
+        edit: WallEditDraft {
+            line,
+            state,
+        },
+    };
+    show(&mut wall, session, editor);
+    Some(wall)
 }
 
-pub(crate) fn cancel(
-    wall: &mut WallDraft,
-    session: &Session,
-    editor: &mut LevelEditorState,
-) -> Damage {
-    match wall.edit.take() {
-        Some(draft) if draft.document == session.document_generation => editor.cancel_run(),
-        Some(_) | None => Damage::None,
-    }
-}
-
-pub(crate) fn apply(
+/// End the run: `keep` writes the draft and records the run as one undo step, else the run reverts.
+pub(crate) fn close(
     wall: &mut WallDraft,
     session: &mut Session,
     editor: &mut LevelEditorState,
+    keep: bool,
 ) -> Damage {
-    let damage = write_through(wall, session, editor);
-    if wall
-        .edit
-        .take()
-        .is_some_and(|draft| draft.document == session.document_generation)
-    {
-        editor.commit_run();
+    if !keep {
+        return editor.cancel_run();
     }
+    let damage = write_through(wall, session, editor);
+    editor.commit_run();
     damage
 }
 
@@ -121,12 +115,7 @@ pub(crate) fn reread(
     session: &mut Session,
     editor: &LevelEditorState,
 ) -> bool {
-    let Some(draft) = &mut wall.edit else {
-        return true;
-    };
-    if draft.document != session.document_generation {
-        return true;
-    }
+    let draft = &mut wall.edit;
     let Some(state) = editor.map.as_ref().and_then(|m| read_line(m, draft.line)) else {
         return false;
     };
@@ -191,9 +180,7 @@ pub(crate) fn side_changed(
     back: bool,
 ) {
     wall.back = back;
-    if let Some(draft) = &wall.edit {
-        wall.selected_slot = default_slot_for(editor, draft.line, back);
-    }
+    wall.selected_slot = default_slot_for(editor, wall.edit.line, back);
     show(wall, session, editor);
 }
 
@@ -213,10 +200,7 @@ pub(crate) fn pick_texture(
         return Damage::None;
     };
     let texture = Name8::from_dwd_field(entry.name.trim()).unwrap_or(Name8::EMPTY);
-    let slot = wall.selected_slot;
-    if let Some(draft) = &mut wall.edit {
-        set_slot_tex(draft, slot, texture);
-    }
+    set_slot_tex(&mut wall.edit, wall.selected_slot, texture);
     let damage = write_through(wall, session, editor);
     scroll_to_selected(wall);
     damage
@@ -231,12 +215,7 @@ pub(crate) fn nudge(
     coarse: bool,
 ) -> Damage {
     let step = if coarse { NUDGE_STEP_SHIFT } else { NUDGE_STEP };
-    let slot = wall.selected_slot;
-    if let Some(side) = wall
-        .edit
-        .as_mut()
-        .and_then(|draft| offset_side_mut(draft, slot))
-    {
+    if let Some(side) = offset_side_mut(&mut wall.edit, wall.selected_slot) {
         side.x_offset = side.x_offset.saturating_add(x * step);
         side.y_offset = side.y_offset.saturating_add(y * step);
     }
@@ -305,9 +284,7 @@ fn default_slot_for(editor: &LevelEditorState, line: LineKey, back: bool) -> Tex
 }
 
 fn render(wall: &mut WallDraft, session: &mut Session, editor: &LevelEditorState) {
-    let Some(draft) = wall.edit.as_ref() else {
-        return;
-    };
+    let draft = &wall.edit;
     let Some(map) = editor.map.as_ref() else {
         return;
     };
@@ -373,40 +350,30 @@ fn heights_mut(draft: &mut WallEditDraft, back: bool) -> Option<&mut SideHeights
 }
 
 fn show_heights(wall: &mut WallDraft) {
-    if let Some(h) = wall
-        .edit
-        .as_ref()
-        .and_then(|draft| heights(draft, wall.back))
-    {
+    if let Some(h) = heights(&wall.edit, wall.back) {
         wall.fields.floor = NumberField::new(h.floor_h, MAP_VALUES);
         wall.fields.ceiling = NumberField::new(h.ceil_h, MAP_VALUES);
     }
 }
 
 fn show_offsets(wall: &mut WallDraft) {
-    if let Some(draft) = &wall.edit {
-        let side = offset_side(draft, wall.selected_slot);
-        wall.fields.offset_x = NumberField::new(side.x_offset, MAP_VALUES);
-        wall.fields.offset_y = NumberField::new(side.y_offset, MAP_VALUES);
-    }
+    let side = offset_side(&wall.edit, wall.selected_slot);
+    wall.fields.offset_x = NumberField::new(side.x_offset, MAP_VALUES);
+    wall.fields.offset_y = NumberField::new(side.y_offset, MAP_VALUES);
 }
 
 fn scroll_to_selected(wall: &mut WallDraft) {
-    if let Some(draft) = &wall.edit {
-        let texture = slot_tex(draft, wall.selected_slot);
-        wall.active_index = entry_index(
-            wall.textures.iter().map(|e| &e.name),
-            texture.to_dwd_field(),
-        );
-    }
+    let texture = slot_tex(&wall.edit, wall.selected_slot);
+    wall.active_index = entry_index(
+        wall.textures.iter().map(|e| &e.name),
+        texture.to_dwd_field(),
+    );
 }
 
 /// Put `value` where `field` shows it; `false` when it is already there or the side has none.
 fn set(wall: &mut WallDraft, field: WallField, value: i32) -> bool {
     let (back, slot) = (wall.back, wall.selected_slot);
-    let Some(draft) = wall.edit.as_mut() else {
-        return false;
-    };
+    let draft = &mut wall.edit;
     let target = match field {
         WallField::OffsetX => offset_side_mut(draft, slot).map(|side| &mut side.x_offset),
         WallField::OffsetY => offset_side_mut(draft, slot).map(|side| &mut side.y_offset),
@@ -427,9 +394,7 @@ fn write_through(
     session: &mut Session,
     editor: &mut LevelEditorState,
 ) -> Damage {
-    let Some(draft) = wall.edit.as_ref() else {
-        return Damage::None;
-    };
+    let draft = &wall.edit;
     let Some(map) = editor.map.as_ref() else {
         return Damage::None;
     };
@@ -438,7 +403,7 @@ fn write_through(
     let (Some(line), Some(current)) = (line, current) else {
         return Damage::None;
     };
-    if draft.document != session.document_generation || current == draft.state {
+    if current == draft.state {
         return Damage::None;
     }
     editor.begin_run(EditAction::EditLine);
@@ -555,66 +520,42 @@ fn draft_bands(
 
 #[cfg(test)]
 mod tests {
-    use editor_core::import_wad_map;
-    use wad::WadData;
-
     use super::*;
-    use crate::app::preferences::EditorPreferences;
-    use crate::dialogs::tests::{one_sided_line, x_offset};
+    use crate::dialogs::tests::{Fixture, one_sided_line, x_offset};
+    use crate::dialogs::wall::Message as WallMessage;
+    use crate::dialogs::{DialogRequest, Message};
 
-    fn type_offset(
-        wall: &mut WallDraft,
-        session: &mut Session,
-        editor: &mut LevelEditorState,
-        value: i32,
-    ) {
-        wall.fields
-            .get_mut(WallField::OffsetX)
-            .input(value.to_string());
-        commit(wall, session, editor);
+    fn write_offset(fixture: &mut Fixture, value: i32) {
+        fixture.type_offset(value);
+        fixture.send(Message::from(WallMessage::Submit));
     }
 
     #[test]
-    fn wall_popup_cancel_reverts_and_apply_records_one_undo_step() {
-        let iwad = test_utils::doom1_wad_path();
-        let wad = WadData::new(&iwad);
-        let original = import_wad_map(&wad, "E1M1").expect("E1M1 imports from doom1.wad");
-        let mut editor = LevelEditorState::new();
-        editor.load_map(original.clone(), "E1M1");
-        let (line, offset, slot) = one_sided_line(&editor);
-        let mut session = Session::new(Some(iwad), EditorPreferences::default());
-        let mut wall = WallDraft::default();
+    fn wall_dialog_cancel_reverts_and_apply_records_one_undo_step() {
+        let mut fixture = Fixture::doom1();
+        let original = fixture.map.editor.map.clone();
+        let (line, offset, slot) = one_sided_line(&fixture.map.editor);
 
-        assert!(open(&mut wall, &mut session, &editor, slot, 1.));
-        type_offset(&mut wall, &mut session, &mut editor, offset + 4);
+        fixture.open(DialogRequest::Wall(slot));
+        write_offset(&mut fixture, offset + 4);
         assert_eq!(
-            x_offset(&editor, line),
+            x_offset(&fixture.map.editor, line),
             offset + 4,
             "a committed field writes through"
         );
-        cancel(&mut wall, &session, &mut editor);
-        assert_eq!(editor.map.as_ref(), Some(&original));
-        assert_eq!(editor.undo(), Damage::None);
+        fixture.send(Message::Cancel);
+        assert_eq!(fixture.map.editor.map, original);
+        assert_eq!(fixture.map.editor.undo(), Damage::None);
 
-        assert!(open(&mut wall, &mut session, &editor, slot, 1.));
+        fixture.open(DialogRequest::Wall(slot));
         for delta in [4, 8] {
-            type_offset(&mut wall, &mut session, &mut editor, offset + delta);
+            write_offset(&mut fixture, offset + delta);
         }
-        apply(&mut wall, &mut session, &mut editor);
-        cancel(&mut wall, &session, &mut editor);
-        assert_eq!(x_offset(&editor, line), offset + 8);
-        assert_eq!(editor.undo(), Damage::Edited);
-        assert_eq!(editor.map.as_ref(), Some(&original));
-        assert_eq!(editor.undo(), Damage::None);
-
-        assert!(open(&mut wall, &mut session, &editor, slot, 1.));
-        type_offset(&mut wall, &mut session, &mut editor, offset + 12);
-        let replacement = import_wad_map(&wad, "E1M2").expect("E1M2 imports from doom1.wad");
-        editor.load_map(replacement.clone(), "E1M2");
-        session.reset_map();
-        type_offset(&mut wall, &mut session, &mut editor, offset + 16);
-        cancel(&mut wall, &session, &mut editor);
-        assert_eq!(editor.map.as_ref(), Some(&replacement));
-        assert_eq!(editor.undo(), Damage::None);
+        fixture.send(Message::Apply);
+        assert!(fixture.dialogs.open.is_none(), "Apply closes the dialog");
+        assert_eq!(x_offset(&fixture.map.editor, line), offset + 8);
+        assert_eq!(fixture.map.editor.undo(), Damage::Edited);
+        assert_eq!(fixture.map.editor.map, original);
+        assert_eq!(fixture.map.editor.undo(), Damage::None);
     }
 }

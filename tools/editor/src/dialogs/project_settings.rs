@@ -12,11 +12,16 @@ use ui_common::metrics::GAP;
 use ui_common::widgets::{button, label, pick_list, text_field};
 use ui_common::{Element, form};
 
-use super::{Control, Message as DialogMessage, NODES_FORMATS, PathField};
+use ui_common::virtual_list::ListScroll;
+
+use super::form::{Cx, Form, Reply};
+use super::{Control, DialogKind, Message as DialogMessage, NODES_FORMATS, PathField, scrolling};
+use crate::app::action::Action;
 use crate::app::session::Session;
 use crate::defaults::launch_type_choices;
+use crate::level_editor::state::Damage;
 
-pub(super) const IWAD: widget::Id = widget::Id::new("dialog-project-iwad");
+const IWAD: widget::Id = widget::Id::new("dialog-project-iwad");
 
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
@@ -41,34 +46,79 @@ impl From<Message> for DialogMessage {
     }
 }
 
-impl Default for ProjectSettingsDraft {
-    fn default() -> Self {
+impl ProjectSettingsDraft {
+    pub(super) fn open(session: &Session) -> Self {
+        let Some(project) = &session.project else {
+            return Self {
+                active: false,
+                iwad_path: Draft::new(String::new()),
+                nodes_format: NodesFormat::Room4Doom,
+                launch_type: 1,
+                launch_choices: Rc::default(),
+                last_map: String::new(),
+            };
+        };
+        let settings = &project.settings;
         Self {
-            active: false,
-            iwad_path: Draft::new(String::new()),
-            nodes_format: NodesFormat::Room4Doom,
-            launch_type: 1,
-            launch_choices: Rc::default(),
-            last_map: String::new(),
+            active: true,
+            iwad_path: Draft::new(settings.iwad.display().to_string()),
+            nodes_format: settings.nodes_format,
+            launch_type: settings.launch_type,
+            launch_choices: launch_type_choices(settings.launch_type),
+            last_map: settings.last_map.clone().unwrap_or_default(),
         }
     }
 }
 
-pub(crate) fn populate(draft: &mut ProjectSettingsDraft, session: &Session) {
-    let Some(project) = &session.project else {
-        draft.active = false;
-        return;
-    };
-    let settings = &project.settings;
-    draft.active = true;
-    draft.iwad_path = Draft::new(settings.iwad.display().to_string());
-    draft.nodes_format = settings.nodes_format;
-    draft.launch_type = settings.launch_type;
-    draft.launch_choices = launch_type_choices(settings.launch_type);
-    draft.last_map = settings.last_map.clone().unwrap_or_default();
+impl Form for ProjectSettingsDraft {
+    fn kind(&self) -> DialogKind {
+        DialogKind::ProjectSettings
+    }
+
+    fn title(&self) -> String {
+        "Project settings".to_owned()
+    }
+
+    fn view<'a>(&'a self, _: &'a ListScroll) -> Element<'a, DialogMessage> {
+        scrolling(view(self))
+    }
+
+    fn update(&mut self, _: &mut Cx<'_>, control: Control) -> Reply {
+        match control {
+            Control::Project(message) => {
+                match message {
+                    Message::Iwad(text) => self.iwad_path.edit(text),
+                    Message::Nodes(format) => self.nodes_format = format,
+                    Message::LaunchType(kind) => self.launch_type = kind,
+                }
+                Reply::None
+            }
+            Control::Browse(PathField::ProjectIwad) => Reply::Browse(PathField::ProjectIwad),
+            _ => Reply::None,
+        }
+    }
+
+    fn has_apply(&self) -> bool {
+        self.active
+    }
+
+    fn apply(&mut self, cx: &mut Cx<'_>) -> Option<(Damage, Action)> {
+        apply(self, cx.session);
+        Some((Damage::Edited, Action::None))
+    }
+
+    fn text_draft(&mut self, id: &widget::Id) -> Option<&mut Draft> {
+        (*id == IWAD).then_some(&mut self.iwad_path)
+    }
+
+    fn picked(&mut self, field: PathField, path: String) {
+        if field == PathField::ProjectIwad {
+            self.iwad_path.edit(path);
+        }
+    }
 }
 
-pub(crate) fn apply(draft: &ProjectSettingsDraft, session: &mut Session) {
+fn apply(draft: &ProjectSettingsDraft, session: &mut Session) {
     let iwad = PathBuf::from(draft.iwad_path.text());
     let iwad_changed = session.iwad.as_deref() != Some(iwad.as_path());
     let Some(project) = session.project.as_mut() else {
@@ -86,15 +136,7 @@ pub(crate) fn apply(draft: &ProjectSettingsDraft, session: &mut Session) {
     session.save_prefs();
 }
 
-pub(super) fn update(draft: &mut ProjectSettingsDraft, message: Message) {
-    match message {
-        Message::Iwad(text) => draft.iwad_path.edit(text),
-        Message::Nodes(format) => draft.nodes_format = format,
-        Message::LaunchType(kind) => draft.launch_type = kind,
-    }
-}
-
-pub(super) fn view(draft: &ProjectSettingsDraft) -> Element<'_, DialogMessage> {
+fn view(draft: &ProjectSettingsDraft) -> Element<'_, DialogMessage> {
     if !draft.active {
         return label("Open a project to edit its settings.").boxed();
     }

@@ -13,8 +13,15 @@ use ui_common::widgets::{button, framed, label, pick_list, text_field};
 use ui_common::{Element, form};
 use wad::animations::AnimationDef;
 
-use super::{Control, Message as DialogMessage};
+use ui_common::virtual_list::ListScroll;
+
+use super::form::{Cx, Form, Reply};
+use super::{Control, DialogKind, Message as DialogMessage, scrolling};
+use crate::app::action::Action;
+use crate::app::session::Session;
 use crate::assets::EditorAssets;
+use crate::level_editor::state::Damage;
+use crate::tabs::texture_editor;
 
 const FIELDS: [AnimField; 3] = [AnimField::Start, AnimField::End, AnimField::Speed];
 const KINDS: [(bool, &str); 2] = [(true, "Wall texture"), (false, "Flat")];
@@ -35,13 +42,12 @@ pub(crate) enum Message {
     Remove(usize),
 }
 
-#[derive(Default)]
 pub(crate) struct AnimationsDraft {
     rows: Vec<SequenceDraft>,
     builtins: Vec<&'static AnimationDef>,
     new: SequenceDraft,
     next_id: usize,
-    pub(super) error: &'static str,
+    error: &'static str,
 }
 
 struct SequenceDraft {
@@ -125,37 +131,46 @@ impl SequenceDraft {
 }
 
 impl AnimationsDraft {
-    pub(super) fn begin(&mut self, assets: &EditorAssets) {
-        self.rows.clear();
-        self.rows.reserve(assets.animations().len());
-        self.rows.extend(
-            assets
-                .animations()
-                .iter()
-                .enumerate()
-                .map(|(id, animation)| SequenceDraft {
-                    id,
-                    is_texture: animation.is_texture,
-                    start: Draft::new(animation.start.as_str().into()),
-                    end: Draft::new(animation.end.as_str().into()),
-                    speed: Draft::new(animation.speed.to_string()),
-                }),
-        );
-        self.builtins.clear();
-        self.builtins.extend_from_slice(assets.vanilla_animations());
-        self.next_id = self.rows.len() + 1;
-        self.new = SequenceDraft {
-            id: self.rows.len(),
-            ..Default::default()
-        };
-        self.error = "";
+    /// `None` when the assets cannot load.
+    pub(super) fn open(session: &mut Session) -> Option<Self> {
+        if !session.ensure_assets() {
+            return None;
+        }
+        Some(Self::from_assets(
+            session.assets.as_ref().expect("ensured above"),
+        ))
     }
 
-    pub(super) fn parse(&self) -> Result<Vec<AnimDef>, &'static str> {
+    fn from_assets(assets: &EditorAssets) -> Self {
+        let rows: Vec<SequenceDraft> = assets
+            .animations()
+            .iter()
+            .enumerate()
+            .map(|(id, animation)| SequenceDraft {
+                id,
+                is_texture: animation.is_texture,
+                start: Draft::new(animation.start.as_str().into()),
+                end: Draft::new(animation.end.as_str().into()),
+                speed: Draft::new(animation.speed.to_string()),
+            })
+            .collect();
+        Self {
+            builtins: assets.vanilla_animations().to_vec(),
+            next_id: rows.len() + 1,
+            new: SequenceDraft {
+                id: rows.len(),
+                ..Default::default()
+            },
+            rows,
+            error: "",
+        }
+    }
+
+    fn parse(&self) -> Result<Vec<AnimDef>, &'static str> {
         self.rows.iter().map(SequenceDraft::parse).collect()
     }
 
-    pub(super) fn update(&mut self, message: Message) {
+    fn edit(&mut self, message: Message) {
         match message {
             Message::Kind(id, is_texture) => {
                 if let Some(row) = self.row_mut(id) {
@@ -172,7 +187,7 @@ impl AnimationsDraft {
         }
     }
 
-    pub(super) fn draft(&mut self, id: &widget::Id) -> Option<&mut Draft> {
+    fn draft(&mut self, id: &widget::Id) -> Option<&mut Draft> {
         let (row, field) = self
             .sequences()
             .flat_map(|row| FIELDS.map(|field| (row.id, field)))
@@ -210,7 +225,49 @@ impl AnimationsDraft {
     }
 }
 
-pub(super) fn view(draft: &AnimationsDraft) -> Element<'_, DialogMessage> {
+impl Form for AnimationsDraft {
+    fn kind(&self) -> DialogKind {
+        DialogKind::Animations
+    }
+
+    fn title(&self) -> String {
+        "Animations".to_owned()
+    }
+
+    fn view<'a>(&'a self, _: &'a ListScroll) -> Element<'a, DialogMessage> {
+        scrolling(view(self))
+    }
+
+    fn update(&mut self, _: &mut Cx<'_>, control: Control) -> Reply {
+        if let Control::Animations(message) = control {
+            self.edit(message);
+        }
+        Reply::None
+    }
+
+    fn has_apply(&self) -> bool {
+        true
+    }
+
+    fn apply(&mut self, _: &mut Cx<'_>) -> Option<(Damage, Action)> {
+        match self.parse() {
+            Ok(definitions) => Some((
+                Damage::None,
+                Action::Textures(texture_editor::Message::ApplyAnimations(definitions)),
+            )),
+            Err(error) => {
+                self.error = error;
+                None
+            }
+        }
+    }
+
+    fn text_draft(&mut self, id: &widget::Id) -> Option<&mut Draft> {
+        self.draft(id)
+    }
+}
+
+fn view(draft: &AnimationsDraft) -> Element<'_, DialogMessage> {
     let add = button("Add sequence").on_press(DialogMessage::from(Message::Add));
     let separator: Rule<'_> = rule::horizontal(SEPARATOR_THICKNESS);
     let mut controls = vec![fields(&draft.new), add.boxed(), separator.boxed()];
@@ -285,7 +342,13 @@ mod tests {
 
     #[test]
     fn empty_frame_names_cannot_be_added_or_applied() {
-        let mut draft = AnimationsDraft::default();
+        let mut draft = AnimationsDraft {
+            rows: Vec::new(),
+            builtins: Vec::new(),
+            new: SequenceDraft::default(),
+            next_id: 1,
+            error: "",
+        };
         for (start, end) in [("", "FRAME3"), ("FRAME1", " "), ("-", "FRAME3")] {
             draft.new = SequenceDraft {
                 start: Draft::new(start.into()),

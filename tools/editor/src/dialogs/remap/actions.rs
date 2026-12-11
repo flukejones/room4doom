@@ -53,11 +53,6 @@ fn rebuild_rows(
         .collect();
 }
 
-pub(crate) fn populate(remap: &mut RemapDraft, session: &mut Session, editor: &LevelEditorState) {
-    rebuild_rows(remap, session, editor, RemapKind::Thing);
-    remap.status.clear();
-}
-
 pub(crate) fn kind_changed(
     remap: &mut RemapDraft,
     session: &mut Session,

@@ -11,7 +11,10 @@ use ui_common::virtual_list::ListScroll;
 use ui_common::widgets::{label, scrollbar, tool_button};
 use ui_common::{Element, form};
 
-use super::{Control, MAP_VALUES, Message as DialogMessage, asset_picker};
+use editor_core::ArenaKey as _;
+
+use super::form::{Cx, Form, Reply};
+use super::{Control, DialogKind, Message as DialogMessage, asset_picker};
 use crate::app::action::Action;
 use crate::app::session::Session;
 use crate::level_editor::LevelEditorState;
@@ -43,7 +46,7 @@ pub(crate) struct SectorDraft {
     pub(crate) active_index: Option<usize>,
     pub(crate) floor_h: NumberField,
     pub(crate) ceil_h: NumberField,
-    pub(crate) edit: Option<SectorEditDraft>,
+    pub(crate) edit: SectorEditDraft,
 }
 
 impl From<Message> for DialogMessage {
@@ -52,28 +55,72 @@ impl From<Message> for DialogMessage {
     }
 }
 
-impl Default for SectorDraft {
-    fn default() -> Self {
-        Self {
-            ceil_img: None,
-            floor_img: None,
-            ratio: 1.,
-            selected_slot: FlatSlot::Ceil,
-            entries: Vec::new(),
-            active_index: None,
-            floor_h: NumberField::new(0, MAP_VALUES),
-            ceil_h: NumberField::new(0, MAP_VALUES),
-            edit: None,
-        }
-    }
-}
-
 impl SectorDraft {
-    pub(super) fn height(&mut self, slot: FlatSlot) -> &mut NumberField {
+    pub(super) fn open(cx: &mut Cx<'_>, index: i32) -> Option<Self> {
+        actions::open(cx, index)
+    }
+
+    fn height(&mut self, slot: FlatSlot) -> &mut NumberField {
         match slot {
             FlatSlot::Floor => &mut self.floor_h,
             FlatSlot::Ceil => &mut self.ceil_h,
         }
+    }
+}
+
+impl Form for SectorDraft {
+    fn kind(&self) -> DialogKind {
+        DialogKind::SectorEdit
+    }
+
+    fn title(&self) -> String {
+        format!("Sector editor · Sector {}", self.edit.sector_key.slot())
+    }
+
+    fn view<'a>(&'a self, list: &'a ListScroll) -> Element<'a, DialogMessage> {
+        view(self, list)
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_>, control: Control) -> Reply {
+        let Control::Sector(message) = control else {
+            return Reply::None;
+        };
+        let (damage, action) = update(self, cx.session, &mut cx.map.editor, message);
+        Reply::Edited(damage, action)
+    }
+
+    fn has_apply(&self) -> bool {
+        true
+    }
+
+    fn active_entry(&self) -> Option<usize> {
+        self.active_index
+    }
+
+    fn commit(&mut self, cx: &mut Cx<'_>) -> Damage {
+        actions::commit(self, cx.session, &mut cx.map.editor)
+    }
+
+    fn follow_map(&mut self, cx: &mut Cx<'_>) -> bool {
+        actions::reread(self, cx.session, &cx.map.editor)
+    }
+
+    fn close(&mut self, cx: &mut Cx<'_>, keep: bool) -> Damage {
+        actions::close(self, cx.session, &mut cx.map.editor, keep)
+    }
+
+    fn number_field(&mut self, id: &widget::Id) -> Option<&mut NumberField> {
+        slot_of(id).map(|slot| self.height(slot))
+    }
+
+    fn step(&mut self, cx: &mut Cx<'_>, id: &widget::Id, delta: i32) -> Damage {
+        slot_of(id).map_or(Damage::None, |slot| {
+            actions::step(self, cx.session, &mut cx.map.editor, slot, delta)
+        })
+    }
+
+    fn rescale(&mut self, cx: &mut Cx<'_>) {
+        actions::rescale(self, cx.session, cx.ratio);
     }
 }
 
@@ -84,7 +131,7 @@ fn height_id(slot: FlatSlot) -> widget::Id {
     })
 }
 
-pub(super) fn update(
+fn update(
     draft: &mut SectorDraft,
     session: &Session,
     editor: &mut LevelEditorState,
@@ -111,14 +158,11 @@ pub(super) fn update(
     }
 }
 
-pub(super) fn slot_of(id: &widget::Id) -> Option<FlatSlot> {
+fn slot_of(id: &widget::Id) -> Option<FlatSlot> {
     SLOTS.into_iter().find(|slot| height_id(*slot) == *id)
 }
 
-pub(super) fn view<'a>(
-    sector: &'a SectorDraft,
-    scroll: &'a ListScroll,
-) -> Element<'a, DialogMessage> {
+fn view<'a>(sector: &'a SectorDraft, scroll: &'a ListScroll) -> Element<'a, DialogMessage> {
     let previews = Column::with_children(SLOTS.map(|slot| preview(sector, slot)))
         .spacing(GAP)
         .width(Length::Fill);

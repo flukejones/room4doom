@@ -7,11 +7,9 @@ use ui_common::window::settings;
 #[cfg(target_os = "macos")]
 use ui_common::window::attach;
 
-use super::sector::actions as sector_actions;
-use super::wall::actions as wall_actions;
 use super::{DialogKind, Dialogs, choose_map};
 use crate::app::action::Action;
-use crate::app::preferences::{PopupWindows, WindowGeom};
+use crate::app::preferences::{DialogWindows, WindowGeom};
 use crate::app::session::Session;
 use crate::tabs::map_editor::MapTab;
 
@@ -19,10 +17,10 @@ use crate::tabs::map_editor::MapTab;
 const DISPLAY_MARGIN: f32 = 48.;
 
 impl DialogKind {
-    /// The map list fits its `maps`; every other dialog reopens at its saved size.
-    fn opening_size(self, saved: WindowGeom, maps: usize) -> Size {
+    /// The saved size, else the kind's own.
+    fn opening_size(self, saved: WindowGeom) -> Size {
         let default = match self {
-            Self::MapList => return choose_map::window_size(maps),
+            Self::MapList => choose_map::window_size(1),
             Self::Browser => Size::new(840., 520.),
             Self::Remap | Self::Animations => Size::new(520., 520.),
             Self::Prefs => Size::new(640., 640.),
@@ -76,9 +74,12 @@ impl Dialogs {
         else {
             return Action::None;
         };
-        let saved = session.prefs.popup_windows.get(open.kind);
-        let size = open.kind.opening_size(saved, self.drafts.maps.maps.len());
-        let (id, opened) = window::open(window_settings(open.kind, size, display));
+        let kind = open.form.kind();
+        let size = open
+            .form
+            .fitted_size()
+            .unwrap_or_else(|| kind.opening_size(recorded(&session.prefs.dialog_windows, kind)));
+        let (id, opened) = window::open(window_settings(kind, size, display));
         open.window = Some(id);
         open.display = display;
         Action::Task(opened.discard())
@@ -88,7 +89,7 @@ impl Dialogs {
     pub(super) fn track(
         &mut self,
         session: &mut Session,
-        map: &MapTab,
+        map: &mut MapTab,
         id: window::Id,
         event: &window::Event,
     ) -> Action {
@@ -142,11 +143,11 @@ impl Dialogs {
             .chain(window::set_mode(id, Mode::Windowed));
         #[cfg(not(target_os = "macos"))]
         let shown = window::set_mode(id, Mode::Windowed);
-        let (Some(kind), Some(centred)) = (self.kind(), centred) else {
+        let (Some(open), Some(centred)) = (&self.open, centred) else {
             return Action::Task(shown);
         };
-        let saved = session.prefs.popup_windows.get(kind);
-        let display = self.open.as_ref().and_then(|open| open.display);
+        let saved = recorded(&session.prefs.dialog_windows, open.form.kind());
+        let display = open.display;
         let at = match self.main_position {
             Some(main) if persisted(saved) => {
                 let wanted = main + Vector::new(saved.off_x, saved.off_y);
@@ -159,8 +160,10 @@ impl Dialogs {
     }
 
     fn record_size(&self, session: &mut Session, size: Size) {
-        if let Some(kind) = self.kind() {
-            store_size(&mut session.prefs.popup_windows, kind, size);
+        if let Some(open) = &self.open {
+            let geom = geom_mut(&mut session.prefs.dialog_windows, open.form.kind());
+            geom.w = size.width;
+            geom.h = size.height;
         }
     }
 
@@ -170,25 +173,29 @@ impl Dialogs {
         };
         open.position = Some(at);
         if let Some(main) = self.main_position {
-            store_offset(&mut session.prefs.popup_windows, open.kind, at - main);
+            let offset = at - main;
+            let geom = geom_mut(&mut session.prefs.dialog_windows, open.form.kind());
+            geom.off_x = offset.x;
+            geom.off_y = offset.y;
         }
     }
 
-    fn rescale(&mut self, session: &mut Session, map: &MapTab, ratio: f32) {
+    fn rescale(&mut self, session: &mut Session, map: &mut MapTab, ratio: f32) {
         if (ratio - self.ratio).abs() <= f32::EPSILON {
             return;
         }
         self.ratio = ratio;
-        match self.kind() {
-            Some(DialogKind::WallEdit) => {
-                wall_actions::rescale(&mut self.drafts.wall, session, &map.editor, ratio);
-            }
-            Some(DialogKind::SectorEdit) => {
-                sector_actions::rescale(&mut self.drafts.sector, session, ratio);
-            }
-            _ => {}
-        }
+        self.with_form(session, map, |form, cx| form.rescale(cx));
     }
+}
+
+/// What `kind` last recorded; zero until its window first opens.
+fn recorded(windows: &DialogWindows, kind: DialogKind) -> WindowGeom {
+    windows.get(&kind).copied().unwrap_or_default()
+}
+
+fn geom_mut(windows: &mut DialogWindows, kind: DialogKind) -> &mut WindowGeom {
+    windows.entry(kind).or_default()
 }
 
 pub(crate) fn clamp_to_display(size: Size, display: Size) -> Size {
@@ -224,30 +231,6 @@ fn on_display(wanted: Point, centred: Point, size: Size, display: Size) -> Point
     Point::new(x, y)
 }
 
-fn store_size(windows: &mut PopupWindows, kind: DialogKind, size: Size) {
-    let geom = windows.get(kind);
-    windows.set(
-        kind,
-        WindowGeom {
-            w: size.width,
-            h: size.height,
-            ..geom
-        },
-    );
-}
-
-fn store_offset(windows: &mut PopupWindows, kind: DialogKind, offset: Vector) {
-    let geom = windows.get(kind);
-    windows.set(
-        kind,
-        WindowGeom {
-            off_x: offset.x,
-            off_y: offset.y,
-            ..geom
-        },
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use std::{env, fs, process};
@@ -277,7 +260,7 @@ mod tests {
             window::Event::Moved(Point::new(130., 70.)),
         ));
 
-        let saved = fixture.session.prefs.popup_windows.get(DialogKind::NewMap);
+        let saved = fixture.session.prefs.dialog_windows[&DialogKind::NewMap];
         assert_eq!((saved.off_x, saved.off_y), (60., 40.));
     }
 
@@ -299,7 +282,7 @@ mod tests {
         ));
         fixture.send(Message::Window(dialog, window::Event::CloseRequested));
 
-        let saved = load_prefs(&file).popup_windows.get(DialogKind::NewMap);
+        let saved = load_prefs(&file).dialog_windows[&DialogKind::NewMap];
         assert_eq!(
             (saved.off_x, saved.off_y, saved.w, saved.h),
             (60., 40., 500., 300.)
@@ -315,7 +298,7 @@ mod tests {
             w: 100.,
             h: 100.,
         };
-        let size = DialogKind::WallEdit.opening_size(tiny, 0);
+        let size = DialogKind::WallEdit.opening_size(tiny);
         let opened = window_settings(DialogKind::WallEdit, size, Some(Size::new(1280., 800.)));
         assert_eq!(
             opened.size,
@@ -336,8 +319,8 @@ mod tests {
         fixture
             .session
             .prefs
-            .popup_windows
-            .set(DialogKind::NewMap, far);
+            .dialog_windows
+            .insert(DialogKind::NewMap, far);
         // A 1280×800 display whose origin is (1920, 0), right of the primary one.
         let main = Point::new(2000., 100.);
         let dialog = fixture.open_beside(
@@ -359,7 +342,7 @@ mod tests {
             matches!(shown, Action::Task(_)),
             "the dialog moves, then shows"
         );
-        let placed = fixture.session.prefs.popup_windows.get(DialogKind::NewMap);
+        let placed = fixture.session.prefs.dialog_windows[&DialogKind::NewMap];
         assert_eq!(
             main + Vector::new(placed.off_x, placed.off_y),
             Point::new(1920. + 680., 300.),
@@ -387,7 +370,7 @@ mod tests {
             },
         ));
 
-        let placed = fixture.session.prefs.popup_windows.get(DialogKind::NewMap);
+        let placed = fixture.session.prefs.dialog_windows[&DialogKind::NewMap];
         assert_eq!(
             (placed.off_x, placed.off_y),
             (330., 210.),

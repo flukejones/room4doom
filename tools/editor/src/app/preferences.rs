@@ -1,5 +1,6 @@
 //! Editor preferences, persisted as `{config_dir}/room4doom/editor.ron`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -115,7 +116,7 @@ impl SectorGradient {
     }
 }
 
-/// MDI popup geometry (logical px). Zero size → design default (never resized).
+/// A dialog window's size and its offset from the main window (logical px); zero size until first opened.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub struct WindowGeom {
     pub off_x: f32,
@@ -124,59 +125,7 @@ pub struct WindowGeom {
     pub h: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-pub struct PopupWindows {
-    pub map_list: WindowGeom,
-    pub browser: WindowGeom,
-    pub remap: WindowGeom,
-    pub prefs: WindowGeom,
-    pub wall_edit: WindowGeom,
-    pub sector_edit: WindowGeom,
-    #[serde(default)]
-    pub project_settings: WindowGeom,
-    #[serde(default)]
-    pub build_bsp: WindowGeom,
-    #[serde(default)]
-    pub new_map: WindowGeom,
-    #[serde(default)]
-    pub audit: WindowGeom,
-    #[serde(default)]
-    pub animations: WindowGeom,
-}
-
-impl PopupWindows {
-    pub(crate) fn get(&self, which: DialogKind) -> WindowGeom {
-        match which {
-            DialogKind::MapList => self.map_list,
-            DialogKind::Browser => self.browser,
-            DialogKind::Remap => self.remap,
-            DialogKind::Prefs => self.prefs,
-            DialogKind::WallEdit => self.wall_edit,
-            DialogKind::SectorEdit => self.sector_edit,
-            DialogKind::ProjectSettings => self.project_settings,
-            DialogKind::BuildBsp => self.build_bsp,
-            DialogKind::NewMap => self.new_map,
-            DialogKind::Audit => self.audit,
-            DialogKind::Animations => self.animations,
-        }
-    }
-
-    pub(crate) fn set(&mut self, which: DialogKind, geom: WindowGeom) {
-        match which {
-            DialogKind::MapList => self.map_list = geom,
-            DialogKind::Browser => self.browser = geom,
-            DialogKind::Remap => self.remap = geom,
-            DialogKind::Prefs => self.prefs = geom,
-            DialogKind::WallEdit => self.wall_edit = geom,
-            DialogKind::SectorEdit => self.sector_edit = geom,
-            DialogKind::ProjectSettings => self.project_settings = geom,
-            DialogKind::BuildBsp => self.build_bsp = geom,
-            DialogKind::NewMap => self.new_map = geom,
-            DialogKind::Audit => self.audit = geom,
-            DialogKind::Animations => self.animations = geom,
-        }
-    }
-}
+pub(crate) type DialogWindows = BTreeMap<DialogKind, WindowGeom>;
 
 /// Persisted editor settings. `#[serde(default)]` tolerates missing keys in old configs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -212,7 +161,7 @@ pub struct EditorPreferences {
     pub dark_theme: String,
     /// Most-recent first, capped at [`RECENT_PROJECTS_MAX`].
     pub recent_projects: Vec<String>,
-    pub popup_windows: PopupWindows,
+    pub dialog_windows: DialogWindows,
     pub browser_tree_w: f32,
     pub browser_lump_w: f32,
 }
@@ -252,7 +201,7 @@ impl Default for EditorPreferences {
             light_theme: Theme::Light.to_string(),
             dark_theme: Theme::Dark.to_string(),
             recent_projects: Vec::new(),
-            popup_windows: PopupWindows::default(),
+            dialog_windows: DialogWindows::new(),
             browser_tree_w: 240.0,
             browser_lump_w: 200.0,
         }
@@ -340,7 +289,7 @@ mod tests {
             nodes_format: NodesFormat::Classic,
             ..Default::default()
         };
-        prefs.popup_windows.set(
+        prefs.dialog_windows.insert(
             DialogKind::Browser,
             WindowGeom {
                 off_x: -40.0,
@@ -356,34 +305,19 @@ mod tests {
     }
 
     #[test]
-    fn old_config_without_popup_windows_loads_default() {
-        let prefs = EditorPreferences::default();
-        let text = ron::ser::to_string_pretty(&prefs, ron::ser::PrettyConfig::default())
-            .expect("serialises");
-        let key = "popup_windows:";
-        let start = text.find(key).expect("default RON has popup_windows");
-        let open = text[start..].find('(').expect("nested struct opens") + start;
-        let mut depth = 0;
-        let mut end = open;
-        for (i, ch) in text[open..].char_indices() {
-            match ch {
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = open + i + 1;
-                        break;
-                    }
-                }
-                _ => {}
+    fn an_old_config_with_popup_windows_keeps_its_other_settings() {
+        let old = "(launch_type: 11, grid: 32, popup_windows: (map_list: (off_x: 1.0, off_y: 2.0, \
+                   w: 300.0, h: 400.0)), light_anim: false)";
+        let back: EditorPreferences = ron::from_str(old).expect("an old config still parses");
+        assert_eq!(
+            back,
+            EditorPreferences {
+                launch_type: 11,
+                grid: 32,
+                light_anim: false,
+                ..Default::default()
             }
-        }
-        let mut stripped = text[..start].to_owned();
-        stripped.push_str(text[end..].trim_start_matches([',', ' ']));
-        let back: EditorPreferences =
-            ron::from_str(&stripped).expect("config without popup_windows still parses");
-        assert_eq!(back.popup_windows, PopupWindows::default());
-        assert_eq!(back, prefs);
+        );
     }
 
     #[test]

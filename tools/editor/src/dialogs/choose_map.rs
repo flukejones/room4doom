@@ -6,16 +6,54 @@ use ui_common::Element;
 use ui_common::metrics::ROW_MIN;
 use ui_common::widgets::{row_label, scrollbar, tool_button};
 
-use super::{Control, FRAME_HEIGHT, Message};
-use crate::app::commands::AppCommand;
+use ui_common::virtual_list::ListScroll;
 
-pub(super) const MAP_LIST: widget::Id = widget::Id::new("dialog-map-list");
+use super::form::{Cx, Form, Reply};
+use super::{Control, DialogKind, FRAME_HEIGHT, Message};
+use crate::app::commands::AppCommand;
+use crate::app::session::Session;
+
+const MAP_LIST: widget::Id = widget::Id::new("dialog-map-list");
 /// Fits the dialog title and any 8-character map lump name.
 const WIDTH: f32 = 320.;
 
-#[derive(Default)]
 pub(crate) struct MapsDraft {
     pub(crate) maps: Vec<String>,
+}
+
+impl MapsDraft {
+    pub(super) fn open(session: &Session) -> Self {
+        Self {
+            maps: session.wad_maps.clone(),
+        }
+    }
+}
+
+impl Form for MapsDraft {
+    fn kind(&self) -> DialogKind {
+        DialogKind::MapList
+    }
+
+    fn title(&self) -> String {
+        "Choose map".to_owned()
+    }
+
+    fn view<'a>(&'a self, _: &'a ListScroll) -> Element<'a, Message> {
+        view(self)
+    }
+
+    fn update(&mut self, _: &mut Cx<'_>, control: Control) -> Reply {
+        let Control::ChooseMap(index) = control else {
+            return Reply::None;
+        };
+        self.maps.get(index).map_or(Reply::None, |map| {
+            Reply::Run(AppCommand::ChooseMap(map.clone()))
+        })
+    }
+
+    fn fitted_size(&self) -> Option<Size> {
+        Some(window_size(self.maps.len()))
+    }
 }
 
 /// Window size that lists `rows` maps without scrolling.
@@ -27,11 +65,7 @@ pub(super) fn window_size(rows: usize) -> Size {
     Size::new(WIDTH, FRAME_HEIGHT + rows as f32 * ROW_MIN)
 }
 
-pub(super) fn chosen(draft: &MapsDraft, index: usize) -> Option<AppCommand> {
-    draft.maps.get(index).cloned().map(AppCommand::ChooseMap)
-}
-
-pub(super) fn view(draft: &MapsDraft) -> Element<'_, Message> {
+fn view(draft: &MapsDraft) -> Element<'_, Message> {
     let rows = draft.maps.iter().enumerate().map(|(index, map)| {
         tool_button(row_label(map.as_str()).boxed(), false)
             .width(Length::Fill)

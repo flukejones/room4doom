@@ -11,11 +11,12 @@ use ui_common::virtual_list::{ListScroll, virtual_list};
 use ui_common::widgets::{label, row_label, text_field, tool_button};
 use ui_common::{Element, form};
 
-use super::{Control, Message as DialogMessage};
+use super::form::{Cx, Form, Reply};
+use super::{Control, DialogKind, Message as DialogMessage};
 use crate::app::session::Session;
 use actions::TexBrowseTarget;
 
-pub(super) const FILTER: widget::Id = widget::Id::new("dialog-asset-filter");
+const FILTER: widget::Id = widget::Id::new("dialog-asset-filter");
 pub(super) const GRID: widget::Id = widget::Id::new("dialog-asset-grid");
 const THUMB: f32 = 128.;
 const TILE_HEIGHT: f32 = 168.;
@@ -41,7 +42,7 @@ pub(crate) struct AssetPickerDraft {
     pub(crate) entries: Vec<GfxEntry>,
     pub(crate) active_index: Option<usize>,
     pub(crate) filter: Draft,
-    pub(crate) target: Option<TexBrowseTarget>,
+    pub(crate) target: TexBrowseTarget,
     /// The name the picker was opened on, re-found after each filter change.
     pub(crate) current: Option<String>,
 }
@@ -52,37 +53,71 @@ impl From<Message> for DialogMessage {
     }
 }
 
-impl Default for AssetPickerDraft {
-    fn default() -> Self {
-        Self {
+impl AssetPickerDraft {
+    /// `None` when the graphics cannot load.
+    pub(super) fn open(
+        session: &mut Session,
+        target: TexBrowseTarget,
+        current: Option<String>,
+    ) -> Option<Self> {
+        if !session.ensure_gfx() {
+            return None;
+        }
+        let mut picker = Self {
             entries: Vec::new(),
             active_index: None,
             filter: Draft::new(String::new()),
-            target: None,
-            current: None,
-        }
+            target,
+            current,
+        };
+        actions::rebuild_entries(&mut picker, session);
+        Some(picker)
     }
 }
 
-pub(super) fn update(
-    picker: &mut AssetPickerDraft,
-    session: &mut Session,
-    message: Message,
-) -> Option<(TexBrowseTarget, String)> {
-    match message {
-        Message::Filter(text) => {
-            picker.filter.edit(text);
-            actions::rebuild_entries(picker, session);
-            None
+impl Form for AssetPickerDraft {
+    fn kind(&self) -> DialogKind {
+        DialogKind::Browser
+    }
+
+    fn title(&self) -> String {
+        actions::title(self.target).to_owned()
+    }
+
+    fn view<'a>(&'a self, list: &'a ListScroll) -> Element<'a, DialogMessage> {
+        view(self, list)
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_>, control: Control) -> Reply {
+        let Control::Picker(message) = control else {
+            return Reply::None;
+        };
+        match message {
+            Message::Filter(text) => {
+                self.filter.edit(text);
+                actions::rebuild_entries(self, cx.session);
+                Reply::None
+            }
+            Message::Pick(index) => self.entries.get(index).map_or(Reply::None, |entry| {
+                Reply::Pick(self.target, entry.name.clone())
+            }),
         }
-        Message::Pick(index) => Some((picker.target?, picker.entries.get(index)?.name.clone())),
+    }
+
+    fn active_entry(&self) -> Option<usize> {
+        self.active_index
+    }
+
+    fn text_draft(&mut self, id: &widget::Id) -> Option<&mut Draft> {
+        (*id == FILTER).then_some(&mut self.filter)
+    }
+
+    fn refilter(&mut self, session: &mut Session) {
+        actions::rebuild_entries(self, session);
     }
 }
 
-pub(super) fn view<'a>(
-    picker: &'a AssetPickerDraft,
-    scroll: &'a ListScroll,
-) -> Element<'a, DialogMessage> {
+fn view<'a>(picker: &'a AssetPickerDraft, scroll: &'a ListScroll) -> Element<'a, DialogMessage> {
     let filter = text_field(FILTER, "Filter", picker.filter.text())
         .on_input(|text| DialogMessage::from(Message::Filter(text)));
     let assets = grid(scroll, &picker.entries, picker.active_index, |index| {
@@ -210,9 +245,16 @@ mod tests {
             .as_ref()
             .expect("the picker is open")
             .list_width;
-        let second_row = fixture.dialogs.drafts.picker.entries[columns(width)]
+        // The grid lists "-" first, then every texture in order.
+        let second_row = fixture
+            .session
+            .assets
+            .as_ref()
+            .expect("ensured above")
+            .textures()[columns(width) - 1]
             .name
-            .clone();
+            .as_str()
+            .to_owned();
         assert!(
             fixture.laid_out(size, &second_row),
             "the grid reported its viewport"

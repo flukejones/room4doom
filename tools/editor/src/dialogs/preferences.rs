@@ -14,13 +14,19 @@ use ui_common::metrics::{CHECKBOX_SIZE, CHECKBOX_SPACING, GAP, LINE_HEIGHT, TEXT
 use ui_common::widgets::{button, label, pick_list, scrollbar, text_field, tool_button};
 use ui_common::{Element, form};
 
-use super::{Control, Message as DialogMessage, NODES_FORMATS, PathField};
+use ui_common::virtual_list::ListScroll;
+
+use super::form::{Cx, Form, Reply};
+use super::{Control, DialogKind, Message as DialogMessage, NODES_FORMATS, PathField};
+use crate::app::action::Action;
 use crate::app::preferences::{
     BspAnimPref, Look, PreviewMode, SectorGradient, ToolbarPositionPref,
 };
+use crate::app::session::Session;
+use crate::level_editor::state::Damage;
 
-pub(super) const SETTINGS: widget::Id = widget::Id::new("dialog-prefs-settings");
-pub(super) const CONTROLS: widget::Id = widget::Id::new("dialog-prefs-controls");
+const SETTINGS: widget::Id = widget::Id::new("dialog-prefs-settings");
+const CONTROLS: widget::Id = widget::Id::new("dialog-prefs-controls");
 const TEXTS: [PrefsField; 7] = [
     PrefsField::Engine,
     PrefsField::Iwad,
@@ -156,7 +162,6 @@ pub(crate) struct PrefsTexts {
     max_height: Draft,
 }
 
-#[derive(Default)]
 pub(crate) struct PreferencesDraft {
     pub(crate) tab: PreferencesTab,
     pub(crate) texts: PrefsTexts,
@@ -191,7 +196,7 @@ impl PrefsField {
         })
     }
 
-    pub(super) fn from_id(id: &widget::Id) -> Option<Self> {
+    fn from_id(id: &widget::Id) -> Option<Self> {
         TEXTS.into_iter().find(|field| field.id() == *id)
     }
 
@@ -208,23 +213,8 @@ impl PrefsField {
     }
 }
 
-impl Default for PrefsTexts {
-    fn default() -> Self {
-        let empty = || Draft::new(String::new());
-        Self {
-            engine: empty(),
-            iwad: empty(),
-            hover_delay: empty(),
-            min_width: empty(),
-            min_height: empty(),
-            max_width: empty(),
-            max_height: empty(),
-        }
-    }
-}
-
 impl PrefsTexts {
-    pub(super) fn get(&self, field: PrefsField) -> &Draft {
+    fn get(&self, field: PrefsField) -> &Draft {
         match field {
             PrefsField::Engine => &self.engine,
             PrefsField::Iwad => &self.iwad,
@@ -236,7 +226,7 @@ impl PrefsTexts {
         }
     }
 
-    pub(super) fn get_mut(&mut self, field: PrefsField) -> &mut Draft {
+    fn get_mut(&mut self, field: PrefsField) -> &mut Draft {
         match field {
             PrefsField::Engine => &mut self.engine,
             PrefsField::Iwad => &mut self.iwad,
@@ -249,7 +239,69 @@ impl PrefsTexts {
     }
 }
 
-pub(super) fn view(draft: &PreferencesDraft) -> Element<'_, DialogMessage> {
+impl PreferencesDraft {
+    pub(super) fn open(session: &Session) -> Self {
+        actions::open(session)
+    }
+}
+
+impl Form for PreferencesDraft {
+    fn kind(&self) -> DialogKind {
+        DialogKind::Prefs
+    }
+
+    fn title(&self) -> String {
+        "Preferences".to_owned()
+    }
+
+    fn view<'a>(&'a self, _: &'a ListScroll) -> Element<'a, DialogMessage> {
+        view(self)
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_>, control: Control) -> Reply {
+        match control {
+            Control::Prefs(message) => {
+                Reply::Edited(actions::update(self, cx.session, message), Action::None)
+            }
+            Control::Browse(field @ (PathField::Engine | PathField::Iwad)) => Reply::Browse(field),
+            _ => Reply::None,
+        }
+    }
+
+    fn has_apply(&self) -> bool {
+        true
+    }
+
+    fn close(&mut self, cx: &mut Cx<'_>, _: bool) -> Damage {
+        actions::close(cx.session)
+    }
+
+    fn apply(&mut self, cx: &mut Cx<'_>) -> Option<(Damage, Action)> {
+        Some((
+            actions::apply(self, cx.session, &mut cx.map.editor),
+            Action::None,
+        ))
+    }
+
+    fn text_draft(&mut self, id: &widget::Id) -> Option<&mut Draft> {
+        PrefsField::from_id(id).map(|field| self.texts.get_mut(field))
+    }
+
+    fn picked(&mut self, field: PathField, path: String) {
+        let field = match field {
+            PathField::Engine => PrefsField::Engine,
+            PathField::Iwad => PrefsField::Iwad,
+            PathField::ProjectIwad => return,
+        };
+        self.texts.get_mut(field).edit(path);
+    }
+
+    fn outlives_document(&self) -> bool {
+        true
+    }
+}
+
+fn view(draft: &PreferencesDraft) -> Element<'_, DialogMessage> {
     let tab_button = |tab: PreferencesTab, name: &'static str| {
         tool_button(label(name).boxed(), draft.tab == tab)
             .on_press(DialogMessage::from(Message::Tab(tab)))

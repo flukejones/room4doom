@@ -823,11 +823,7 @@ impl EditorApp {
         let root = if window == self.shell.main {
             self.main_view()
         } else if self.dialogs.window() == Some(window) {
-            let dialog = self
-                .dialogs
-                .view(&self.session)
-                .map(Message::Dialog)
-                .boxed();
+            let dialog = self.dialogs.view().map(Message::Dialog).boxed();
             container(dialog)
                 .id(DIALOG_ROOT)
                 .width(Length::Fill)
@@ -1050,7 +1046,7 @@ mod tests {
         app.session.prefs.theme_mode = ThemeMode::Dark;
         let dialog = open(app, DialogRequest::Preferences);
         let clicked: Vec<dialogs::Message> = {
-            let view = app.dialogs.view(&app.session);
+            let view = app.dialogs.view();
             let mut ui = Simulator::with_size(Settings::default(), Size::new(640., 2000.), view);
             let mode = ui
                 .find("Theme mode")
@@ -1084,7 +1080,7 @@ mod tests {
     fn apply_dark_theme(app: &mut EditorApp, name: &str) {
         open(app, DialogRequest::Preferences);
         let picked: Vec<dialogs::Message> = {
-            let view = app.dialogs.view(&app.session);
+            let view = app.dialogs.view();
             let mut ui = Simulator::with_size(Settings::default(), Size::new(640., 2000.), view);
             let field = ui
                 .find("Dark theme")

@@ -16,7 +16,10 @@ use ui_common::virtual_list::ListScroll;
 use ui_common::widgets::{label, tool_button};
 use ui_common::{Element, form};
 
-use super::{Control, MAP_VALUES, Message as DialogMessage, asset_picker};
+use editor_core::ArenaKey as _;
+
+use super::form::{Cx, Form, Reply};
+use super::{Control, DialogKind, MAP_VALUES, Message as DialogMessage, asset_picker};
 use crate::app::action::Action;
 use crate::app::session::Session;
 use crate::level_editor::LevelEditorState;
@@ -82,7 +85,7 @@ pub(crate) struct WallDraft {
     pub(crate) textures: Vec<GfxEntry>,
     pub(crate) active_index: Option<usize>,
     pub(crate) fields: WallFields,
-    pub(crate) edit: Option<WallEditDraft>,
+    pub(crate) edit: WallEditDraft,
 }
 
 impl From<Message> for DialogMessage {
@@ -136,7 +139,7 @@ impl WallFields {
         }
     }
 
-    pub(super) fn get_mut(&mut self, field: WallField) -> &mut NumberField {
+    fn get_mut(&mut self, field: WallField) -> &mut NumberField {
         match field {
             WallField::OffsetX => &mut self.offset_x,
             WallField::OffsetY => &mut self.offset_y,
@@ -146,25 +149,73 @@ impl WallFields {
     }
 }
 
-impl Default for WallDraft {
-    fn default() -> Self {
-        Self {
-            back: false,
-            has_back: false,
-            image: None,
-            size: Size::ZERO,
-            ratio: 1.,
-            bands: Vec::new(),
-            selected_slot: TexSlot::FrontMid,
-            textures: Vec::new(),
-            active_index: None,
-            fields: WallFields::default(),
-            edit: None,
-        }
+impl WallDraft {
+    pub(super) fn open(cx: &mut Cx<'_>, index: i32) -> Option<Self> {
+        actions::open(cx, index)
     }
 }
 
-pub(super) fn view<'a>(wall: &'a WallDraft, scroll: &'a ListScroll) -> Element<'a, DialogMessage> {
+impl Form for WallDraft {
+    fn kind(&self) -> DialogKind {
+        DialogKind::WallEdit
+    }
+
+    fn title(&self) -> String {
+        format!("Wall editor · Line {}", self.edit.line.slot())
+    }
+
+    fn view<'a>(&'a self, list: &'a ListScroll) -> Element<'a, DialogMessage> {
+        view(self, list)
+    }
+
+    fn update(&mut self, cx: &mut Cx<'_>, control: Control) -> Reply {
+        let Control::Wall(message) = control else {
+            return Reply::None;
+        };
+        let (damage, action) = update(self, cx.session, &mut cx.map.editor, message);
+        Reply::Edited(damage, action)
+    }
+
+    fn has_apply(&self) -> bool {
+        true
+    }
+
+    fn active_entry(&self) -> Option<usize> {
+        self.active_index
+    }
+
+    fn commit(&mut self, cx: &mut Cx<'_>) -> Damage {
+        actions::commit(self, cx.session, &mut cx.map.editor)
+    }
+
+    fn follow_map(&mut self, cx: &mut Cx<'_>) -> bool {
+        actions::reread(self, cx.session, &cx.map.editor)
+    }
+
+    fn close(&mut self, cx: &mut Cx<'_>, keep: bool) -> Damage {
+        actions::close(self, cx.session, &mut cx.map.editor, keep)
+    }
+
+    fn number_field(&mut self, id: &widget::Id) -> Option<&mut NumberField> {
+        WallField::from_id(id).map(|field| self.fields.get_mut(field))
+    }
+
+    fn step(&mut self, cx: &mut Cx<'_>, id: &widget::Id, delta: i32) -> Damage {
+        WallField::from_id(id).map_or(Damage::None, |field| {
+            actions::step(self, cx.session, &mut cx.map.editor, field, delta)
+        })
+    }
+
+    fn rescale(&mut self, cx: &mut Cx<'_>) {
+        actions::rescale(self, cx.session, &cx.map.editor, cx.ratio);
+    }
+
+    fn nudge(&mut self, cx: &mut Cx<'_>, x: i32, y: i32, coarse: bool) -> Damage {
+        actions::nudge(self, cx.session, &mut cx.map.editor, x, y, coarse)
+    }
+}
+
+fn view<'a>(wall: &'a WallDraft, scroll: &'a ListScroll) -> Element<'a, DialogMessage> {
     let side = |back: bool, name: &'a str| {
         tool_button(label(name).boxed(), wall.back == back)
             .on_press(DialogMessage::from(Message::Side {
@@ -207,7 +258,7 @@ pub(super) fn view<'a>(wall: &'a WallDraft, scroll: &'a ListScroll) -> Element<'
 }
 
 /// Leaving a field for another side or band first writes what it holds.
-pub(super) fn update(
+fn update(
     draft: &mut WallDraft,
     session: &mut Session,
     editor: &mut LevelEditorState,
