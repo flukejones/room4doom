@@ -26,8 +26,12 @@ even if the calling shell has another `XR_RUNTIME_JSON` value. Set
 
 `just build-vr` only builds. Running that binary directly requires `--vr` (or
 `display: Headset` in the game config) and the intended `XR_RUNTIME_JSON` in its
-process environment. Without a Streaming headset, the game logs the OpenXR
-failure and falls back to its window.
+process environment.
+
+At launch the game opens the runtime once and asks it for a head-mounted
+display. Without one, Options hides the VR page. If the headset was selected
+but cannot be opened, the game logs the failure, starts in a borderless window
+and saves `display: Window` and `window_mode: Borderless` to its config.
 
 ## The chain
 

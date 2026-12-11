@@ -123,6 +123,25 @@ struct Swapchain {
     acquired: Option<u32>,
 }
 
+/// An OpenXR runtime with a head-mounted display attached; the instance a
+/// [`Session`] is opened on.
+pub struct Runtime {
+    instance: Instance,
+    system: sys::SystemId,
+}
+
+impl Runtime {
+    /// Loads the runtime, creates an instance and finds its head-mounted display.
+    pub fn open(app_name: &str) -> Result<Self, VrError> {
+        let instance = Instance::new(app_name)?;
+        let system = instance.system()?;
+        Ok(Self {
+            instance,
+            system,
+        })
+    }
+}
+
 /// A live VR session: instance, swapchain, and the wgpu device the
 /// renderer must use.
 pub struct Session {
@@ -268,11 +287,13 @@ impl Session {
             .unwrap_or_else(|| self.width as f32 / self.height as f32)
     }
 
-    /// Opens the runtime, builds the wgpu device on its `MTLDevice`, and
-    /// creates one combined stereo swapchain.
-    pub fn new(app_name: &str, snap_turn: SnapTurn) -> Result<Self, VrError> {
-        let instance = Instance::new(app_name)?;
-        let system = instance.system()?;
+    /// Builds the wgpu device on the runtime's `MTLDevice` and creates one
+    /// combined stereo swapchain.
+    pub fn new(runtime: Runtime, snap_turn: SnapTurn) -> Result<Self, VrError> {
+        let Runtime {
+            instance,
+            system,
+        } = runtime;
         let (width, height) = instance.view_size(system)?;
 
         let raw_device = instance.metal_device(system)?;
@@ -853,12 +874,13 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use super::{EYE_COUNT, Session, SnapTurn, VrError};
+    use super::{EYE_COUNT, Runtime, Session, SnapTurn, VrError};
 
     #[test]
     #[ignore = "requires an installed Metal OpenXR runtime and a Streaming headset"]
     fn installed_runtime_renders_stereo_frames() -> Result<(), VrError> {
-        let mut session = Session::new("room4doom-session-test", SnapTurn::Deg30)?;
+        let runtime = Runtime::open("room4doom-session-test")?;
+        let mut session = Session::new(runtime, SnapTurn::Deg30)?;
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut rendered = 0;
         while rendered < 3 && Instant::now() < deadline {

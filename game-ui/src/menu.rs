@@ -676,6 +676,14 @@ impl GameMenu {
         self.vr_active = vr;
     }
 
+    /// Drop the Options row that opens the headset page.
+    #[cfg(feature = "vr")]
+    pub fn hide_headset_page(&mut self) {
+        self.menus[MenuIndex::Options as usize]
+            .items
+            .retain(|i| !matches!(i.action, MenuAction::OpenOptVr));
+    }
+
     /// Sets menu state for entering
     fn enter_menu<T: GameTraits + ConfigTraits>(&mut self, game: &mut T) {
         if self.in_help {

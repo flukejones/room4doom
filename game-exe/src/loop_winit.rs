@@ -20,6 +20,9 @@ use render_backend::{ActiveBackend, RenderStack};
 
 #[cfg(feature = "display-wgpu")]
 use crate::config::PostEffect as ConfigPostEffect;
+use crate::config::WindowMode;
+#[cfg(feature = "vr")]
+use crate::config::{Display, SnapTurn};
 
 /// The display backend for the winit loop (always `u32` surface).
 type WinitBackend = ActiveBackend<u32>;
@@ -43,12 +46,8 @@ fn new_backend(
     window: Arc<Window>,
     vsync: bool,
     post: &[crate::config::PostEffect],
-    display: crate::config::Display,
-    vr: crate::config::VrConfig,
+    #[cfg(feature = "vr")] headset: Option<vr::Session>,
 ) -> WinitBackend {
-    // Only the headset path reads these.
-    #[cfg(not(feature = "vr"))]
-    let _ = (display, vr);
     let chain = post
         .iter()
         .map(|p| match p {
@@ -57,19 +56,9 @@ fn new_backend(
         })
         .collect();
 
-    // A headset takes over presentation when one is asked for and a runtime
-    // answers; a failure falls back to the window rather than refusing to
-    // start.
     #[cfg(feature = "vr")]
-    if display == crate::config::Display::Headset {
-        let snap = match vr.snap_turn {
-            crate::config::SnapTurn::Deg30 => vr::SnapTurn::Deg30,
-            crate::config::SnapTurn::Deg45 => vr::SnapTurn::Deg45,
-        };
-        match vr::Session::new("room4doom", snap) {
-            Ok(session) => return render_backend::new_vr(window, session, chain),
-            Err(e) => log::warn!("headset unavailable ({e}); using the window"),
-        }
+    if let Some(session) = headset {
+        return render_backend::new_vr(window, session, chain);
     }
 
     render_backend::new_wgpu(window, vsync, chain)
@@ -193,6 +182,34 @@ impl DoomApp {
             menu_active: false,
         }
     }
+
+    /// Opens a session on `runtime` when the config selects the headset. Any
+    /// failure resets the saved display to a borderless window.
+    #[cfg(feature = "vr")]
+    fn open_headset(&mut self, runtime: Result<vr::Runtime, vr::VrError>) -> Option<vr::Session> {
+        if self.user_config.display != Display::Headset {
+            if let Err(e) = runtime {
+                info!("no OpenXR headset: {e}");
+            }
+            return None;
+        }
+        let snap = match self.user_config.vr.snap_turn {
+            SnapTurn::Deg30 => vr::SnapTurn::Deg30,
+            SnapTurn::Deg45 => vr::SnapTurn::Deg45,
+        };
+        match runtime.and_then(|runtime| vr::Session::new(runtime, snap)) {
+            Ok(session) => Some(session),
+            Err(e) => {
+                warn!("headset unavailable ({e}); display reset to a borderless window");
+                self.user_config.display = Display::Window;
+                self.user_config.window_mode = WindowMode::Borderless;
+                self.options.window_mode = Some(WindowMode::Borderless);
+                self.game.config_values = self.user_config.to_config_array();
+                self.user_config.write();
+                None
+            }
+        }
+    }
 }
 
 impl ApplicationHandler for DoomApp {
@@ -209,6 +226,14 @@ impl ApplicationHandler for DoomApp {
             return;
         }
 
+        // Decided before the window exists: a failed headset resets its mode.
+        #[cfg(feature = "vr")]
+        let runtime = vr::Runtime::open("room4doom");
+        #[cfg(feature = "vr")]
+        let headset_found = runtime.is_ok();
+        #[cfg(feature = "vr")]
+        let headset = self.open_headset(runtime);
+
         let req_w = self.options.width;
         let req_h = self.options.height;
 
@@ -216,16 +241,13 @@ impl ApplicationHandler for DoomApp {
             .with_title("ROOM4DOOM")
             .with_inner_size(winit::dpi::PhysicalSize::new(req_w, req_h));
 
-        let wm = self
-            .options
-            .window_mode
-            .unwrap_or(crate::config::WindowMode::Windowed);
+        let wm = self.options.window_mode.unwrap_or(WindowMode::Windowed);
         match wm {
-            crate::config::WindowMode::Windowed => {}
-            crate::config::WindowMode::Borderless => {
+            WindowMode::Windowed => {}
+            WindowMode::Borderless => {
                 attrs = attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
             }
-            crate::config::WindowMode::Exclusive => {
+            WindowMode::Exclusive => {
                 let req_hz = self.options.refresh_rate * 1000;
                 let monitor = event_loop
                     .primary_monitor()
@@ -339,10 +361,8 @@ impl ApplicationHandler for DoomApp {
             window.clone(),
             self.options.vsync.unwrap_or(true),
             &self.post,
-            #[cfg(feature = "display-wgpu")]
-            self.user_config.display,
-            #[cfg(feature = "display-wgpu")]
-            self.user_config.vr,
+            #[cfg(feature = "vr")]
+            headset,
         );
 
         let mut render_backend = RenderStack::new(
@@ -361,6 +381,10 @@ impl ApplicationHandler for DoomApp {
             render_backend.set_voxel_manager(vm.clone());
         }
         let mut menu = GameMenu::new(self.game.game_type.mode, &self.game.wad_data);
+        #[cfg(feature = "vr")]
+        if !headset_found {
+            menu.hide_headset_page();
+        }
         menu.set_render_context(
             render_backend.is_hardware_renderer(),
             render_backend.eye_count() > 1,

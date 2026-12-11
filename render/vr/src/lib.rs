@@ -23,7 +23,7 @@ mod xr;
 
 pub use actions::{ControllerState, Pose, SnapTurn};
 pub use hands::{HandJoints, JOINT_COUNT, Joint};
-pub use session::{EyeCamera, EyeTarget, FrameContext, Session, VrError};
+pub use session::{EyeCamera, EyeTarget, FrameContext, Runtime, Session, VrError};
 
 /// Renderer view format for already sRGB-encoded pixels. The runtime's sRGB image
 /// shares this view's storage, so the renderer must not apply another transfer function.
