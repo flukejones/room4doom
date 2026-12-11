@@ -18,6 +18,7 @@ use crate::metrics::{
     CHECKBOX_SIZE, CHECKBOX_SPACING, CONTROL_HEIGHT, CONTROL_PADDING, FRAMED_INSET, GAP,
     SEPARATOR_THICKNESS,
 };
+use crate::overlay::Placed;
 use crate::rows_height;
 use crate::widgets::label;
 
@@ -46,11 +47,8 @@ struct MenuList<'a, A, M> {
 }
 
 struct SubmenuOverlay<'a, 'b, M> {
-    content: Element<'a, M>,
-    tree: &'b mut Tree,
+    placed: Placed<'b, Element<'a, M>>,
     focused: &'b mut bool,
-    layout: Layout,
-    viewport: Rectangle,
 }
 
 /// The menu in a panel styled like Iced's own pick list menu.
@@ -383,11 +381,8 @@ impl<'a, A: Clone + 'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuList<'
         };
         let y = (row.y - FRAMED_INSET).min(window.height - size.height);
         vec![overlay::Element::new(Box::new(SubmenuOverlay {
-            content,
-            tree: subtree,
+            placed: Placed::new(content, subtree, Point::new(x.max(0.), y.max(0.)), window),
             focused,
-            layout: Layout::new(size).move_to(Point::new(x.max(0.), y.max(0.))),
-            viewport: Rectangle::with_size(window),
         }))]
     }
 }
@@ -563,22 +558,11 @@ impl<M> Overlay<M, Theme, Renderer> for SubmenuOverlay<'_, '_, M> {
         style: &renderer::Style,
         cursor: mouse::Cursor,
     ) {
-        renderer.with_layer(self.viewport, |renderer| {
-            self.content.draw(
-                self.tree,
-                renderer,
-                theme,
-                style,
-                self.layout,
-                cursor,
-                &self.viewport,
-            );
-        });
+        self.placed.draw(renderer, theme, style, cursor);
     }
 
     fn operate(&mut self, renderer: &Renderer, operation: &mut dyn Operation) {
-        self.content
-            .operate(self.tree, self.layout, &self.viewport, renderer, operation);
+        self.placed.operate(renderer, operation);
     }
 
     fn update(
@@ -588,7 +572,7 @@ impl<M> Overlay<M, Theme, Renderer> for SubmenuOverlay<'_, '_, M> {
         renderer: &Renderer,
         shell: &mut Shell<'_, M>,
     ) {
-        let over = cursor.is_over(self.layout.bounds());
+        let over = cursor.is_over(self.placed.bounds());
         match event {
             Event::Keyboard(_) if !*self.focused => return,
             Event::Mouse(mouse::Event::CursorMoved {
@@ -596,48 +580,24 @@ impl<M> Overlay<M, Theme, Renderer> for SubmenuOverlay<'_, '_, M> {
             }) if over => *self.focused = true,
             _ => {}
         }
-        self.content.update(
-            self.tree,
-            event,
-            self.layout,
-            cursor,
-            renderer,
-            shell,
-            &self.viewport,
-        );
+        self.placed.forward(event, cursor, renderer, shell);
         if over && matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_))) {
             shell.capture_event();
         }
     }
 
     fn mouse_interaction(&self, cursor: mouse::Cursor, renderer: &Renderer) -> mouse::Interaction {
-        if !cursor.is_over(self.layout.bounds()) {
+        if !cursor.is_over(self.placed.bounds()) {
             return mouse::Interaction::None;
         }
-        match self.content.mouse_interaction(
-            self.tree,
-            self.layout,
-            cursor,
-            &self.viewport,
-            renderer,
-        ) {
-            mouse::Interaction::None => mouse::Interaction::Idle,
-            interaction => interaction,
-        }
+        self.placed.interaction(cursor, renderer)
     }
 
     fn overlay<'c>(
         &'c mut self,
         renderer: &Renderer,
     ) -> Vec<overlay::Element<'c, M, Theme, Renderer>> {
-        self.content.overlay(
-            self.tree,
-            self.layout,
-            renderer,
-            &self.viewport,
-            Vector::ZERO,
-            self.viewport.size(),
-        )
+        self.placed.overlay(renderer)
     }
 }
 

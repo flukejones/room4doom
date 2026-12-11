@@ -376,7 +376,7 @@ fn mode_button<'a>(glyph: Icon, name: &'a str, key: &'static str) -> Element<'a,
 fn controls<'a>() -> Element<'a, Message> {
     let buttons = Row::with_children([
         mode_button(Icon::Box, "Slices / Direct", "s"),
-        mode_button(Icon::BoxOpen, "Wireframe", "w"),
+        mode_button(Icon::Wireframe, "Wireframe", "w"),
         mode_button(Icon::Image, "Single slice", "d"),
         mode_button(Icon::RotateCw, "Auto rotate", "r"),
     ])

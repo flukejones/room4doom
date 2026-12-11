@@ -39,11 +39,16 @@ struct Host<'a, M> {
     on_dismiss: M,
 }
 
-struct Popup<'a, 'b, M> {
-    content: &'b mut Element<'a, M>,
+/// Content laid out at a window position and drawn on its own layer; overlays wrap it with their event policy.
+pub(crate) struct Placed<'b, W> {
+    content: W,
     tree: &'b mut Tree,
     layout: Layout,
     viewport: Rectangle,
+}
+
+struct Popup<'a, 'b, M> {
+    placed: Placed<'b, &'b mut Element<'a, M>>,
     outside: Outside,
     on_dismiss: M,
 }
@@ -245,10 +250,7 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Host<'_, M> {
                 origin.y.min(window.height - size.height).max(0.),
             );
             overlays.push(overlay::Element::new(Box::new(Popup {
-                content: popup,
-                tree: popup_tree,
-                layout: Layout::new(size).move_to(position),
-                viewport: Rectangle::with_size(window),
+                placed: Placed::new(popup, popup_tree, position, window),
                 outside,
                 on_dismiss: self.on_dismiss.clone(),
             })));
@@ -265,22 +267,11 @@ impl<M: Clone> Overlay<M, Theme, Renderer> for Popup<'_, '_, M> {
         style: &renderer::Style,
         cursor: mouse::Cursor,
     ) {
-        renderer.with_layer(self.viewport, |renderer| {
-            self.content.draw(
-                self.tree,
-                renderer,
-                theme,
-                style,
-                self.layout,
-                cursor,
-                &self.viewport,
-            );
-        });
+        self.placed.draw(renderer, theme, style, cursor);
     }
 
     fn operate(&mut self, renderer: &Renderer, operation: &mut dyn Operation) {
-        self.content
-            .operate(self.tree, self.layout, &self.viewport, renderer, operation);
+        self.placed.operate(renderer, operation);
     }
 
     fn update(
@@ -299,7 +290,7 @@ impl<M: Clone> Overlay<M, Theme, Renderer> for Popup<'_, '_, M> {
             }) => (true, mouse::Cursor::Available(*position)),
             _ => (false, cursor),
         };
-        if press && !cursor.is_over(self.layout.bounds()) {
+        if press && !cursor.is_over(self.placed.bounds()) {
             match self.outside {
                 // The trigger handles its own press, so clicking it again closes the menu.
                 Outside::Dropdown {
@@ -315,6 +306,92 @@ impl<M: Clone> Overlay<M, Theme, Renderer> for Popup<'_, '_, M> {
             }
             return;
         }
+        self.placed.forward(event, cursor, renderer, shell);
+        if press {
+            shell.capture_event();
+        }
+    }
+
+    fn mouse_interaction(&self, cursor: mouse::Cursor, renderer: &Renderer) -> mouse::Interaction {
+        if !cursor.is_over(self.placed.bounds()) {
+            // Idle levitates the cursor for the content beneath a modal popup.
+            return match self.outside {
+                Outside::Dropdown {
+                    ..
+                } => mouse::Interaction::None,
+                Outside::Modal => mouse::Interaction::Idle,
+            };
+        }
+        self.placed.interaction(cursor, renderer)
+    }
+
+    fn overlay<'c>(
+        &'c mut self,
+        renderer: &Renderer,
+    ) -> Vec<overlay::Element<'c, M, Theme, Renderer>> {
+        self.placed.overlay(renderer)
+    }
+
+    fn index(&self) -> f32 {
+        2.
+    }
+}
+
+impl<'b, W> Placed<'b, W> {
+    /// `tree` is already laid out: its size is the content's.
+    pub(crate) fn new(content: W, tree: &'b mut Tree, position: Point, window: Size) -> Self {
+        let layout = Layout::new(tree.size).move_to(position);
+        Self {
+            content,
+            tree,
+            layout,
+            viewport: Rectangle::with_size(window),
+        }
+    }
+
+    pub(crate) fn bounds(&self) -> Rectangle {
+        self.layout.bounds()
+    }
+
+    pub(crate) fn draw<M>(
+        &self,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        cursor: mouse::Cursor,
+    ) where
+        W: Widget<M, Theme, Renderer>,
+    {
+        renderer.with_layer(self.viewport, |renderer| {
+            self.content.draw(
+                self.tree,
+                renderer,
+                theme,
+                style,
+                self.layout,
+                cursor,
+                &self.viewport,
+            );
+        });
+    }
+
+    pub(crate) fn operate<M>(&mut self, renderer: &Renderer, operation: &mut dyn Operation)
+    where
+        W: Widget<M, Theme, Renderer>,
+    {
+        self.content
+            .operate(self.tree, self.layout, &self.viewport, renderer, operation);
+    }
+
+    pub(crate) fn forward<M>(
+        &mut self,
+        event: &Event,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        shell: &mut Shell<'_, M>,
+    ) where
+        W: Widget<M, Theme, Renderer>,
+    {
         self.content.update(
             self.tree,
             event,
@@ -324,21 +401,16 @@ impl<M: Clone> Overlay<M, Theme, Renderer> for Popup<'_, '_, M> {
             shell,
             &self.viewport,
         );
-        if press {
-            shell.capture_event();
-        }
     }
 
-    fn mouse_interaction(&self, cursor: mouse::Cursor, renderer: &Renderer) -> mouse::Interaction {
-        if !cursor.is_over(self.layout.bounds()) {
-            // Idle levitates the cursor for the content beneath a modal popup.
-            return match self.outside {
-                Outside::Dropdown {
-                    ..
-                } => mouse::Interaction::None,
-                Outside::Modal => mouse::Interaction::Idle,
-            };
-        }
+    pub(crate) fn interaction<M>(
+        &self,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+    ) -> mouse::Interaction
+    where
+        W: Widget<M, Theme, Renderer>,
+    {
         match self.content.mouse_interaction(
             self.tree,
             self.layout,
@@ -351,10 +423,13 @@ impl<M: Clone> Overlay<M, Theme, Renderer> for Popup<'_, '_, M> {
         }
     }
 
-    fn overlay<'c>(
+    pub(crate) fn overlay<'c, M>(
         &'c mut self,
         renderer: &Renderer,
-    ) -> Vec<overlay::Element<'c, M, Theme, Renderer>> {
+    ) -> Vec<overlay::Element<'c, M, Theme, Renderer>>
+    where
+        W: Widget<M, Theme, Renderer>,
+    {
         self.content.overlay(
             self.tree,
             self.layout,
@@ -363,10 +438,6 @@ impl<M: Clone> Overlay<M, Theme, Renderer> for Popup<'_, '_, M> {
             Vector::ZERO,
             self.viewport.size(),
         )
-    }
-
-    fn index(&self) -> f32 {
-        2.
     }
 }
 
