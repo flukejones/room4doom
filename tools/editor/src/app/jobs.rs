@@ -153,17 +153,23 @@ fn finish_launch(session: &mut Session, result: Result<LaunchWad, String>) -> Jo
     }
 }
 
+fn busy(session: &Session) -> bool {
+    if session.job_busy {
+        log::warn!("a job is already running");
+    }
+    session.job_busy
+}
+
 /// Export the open map to `path`; `None` when busy or nothing to export.
 pub(crate) fn export(
     session: &mut Session,
     editor: &LevelEditorState,
     path: PathBuf,
 ) -> Option<Task<JobOutcome>> {
-    if session.job_busy {
-        log::warn!("export already running");
+    if busy(session) {
         return None;
     }
-    let snapshot = snapshot(editor, "export")?;
+    let map = editor.map.clone()?;
     let opts = ExportOptions {
         nodes: session.effective_nodes_format(),
         ..ExportOptions::default()
@@ -181,7 +187,7 @@ pub(crate) fn export(
     };
     Some(spawn(
         move || {
-            let result = run_export(&snapshot, &map_name, &opts, extra, traced, &path);
+            let result = run_export(&map, &map_name, &opts, extra, traced, &path);
             JobOutcome::Export {
                 document,
                 path,
@@ -192,38 +198,36 @@ pub(crate) fn export(
     ))
 }
 
-fn snapshot(editor: &LevelEditorState, job: &str) -> Option<Vec<u8>> {
-    let map = editor.map.as_ref()?;
-    match bincode::serialize(map) {
-        Ok(bytes) => Some(bytes),
-        Err(e) => {
-            log::error!("snapshot map for {job}: {e}");
-            None
-        }
-    }
-}
-
 fn run_export(
-    snapshot: &[u8],
+    map: &EditorMap,
     map_name: &str,
     opts: &ExportOptions,
     extra: Vec<Lump>,
     traced: bool,
     path: &Path,
 ) -> Result<Vec<rbsp::BuildEvent>, String> {
-    let map: EditorMap = bincode::deserialize(snapshot).map_err(|e| e.to_string())?;
-    let (bytes, events) = if traced {
-        export_map_pwad_with_lumps_traced(&map, map_name, opts, extra).map_err(|e| e.to_string())?
-    } else {
-        let bytes =
-            export_map_pwad_with_lumps(&map, map_name, opts, extra).map_err(|e| e.to_string())?;
-        (bytes, Vec::new())
-    };
+    let (bytes, events) = export_pwad(map, map_name, opts, extra, traced)?;
     // Temp + rename: a crash mid-write must not destroy an existing WAD.
     let tmp = path.with_extension("wad.tmp");
     fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
     fs::rename(&tmp, path).map_err(|e| e.to_string())?;
     Ok(events)
+}
+
+fn export_pwad(
+    map: &EditorMap,
+    map_name: &str,
+    opts: &ExportOptions,
+    extra: Vec<Lump>,
+    traced: bool,
+) -> Result<(Vec<u8>, Vec<rbsp::BuildEvent>), String> {
+    if traced {
+        export_map_pwad_with_lumps_traced(map, map_name, opts, extra).map_err(|e| e.to_string())
+    } else {
+        let bytes =
+            export_map_pwad_with_lumps(map, map_name, opts, extra).map_err(|e| e.to_string())?;
+        Ok((bytes, Vec::new()))
+    }
 }
 
 /// Render on the UI thread (it owns the scene), encode and write on a worker.
@@ -234,8 +238,7 @@ pub(crate) fn png(
     scale: f32,
     path: PathBuf,
 ) -> Option<Task<JobOutcome>> {
-    if session.job_busy {
-        log::warn!("a job is already running");
+    if busy(session) {
         return None;
     }
     let gradient = session.sector_gradient().gradient();
@@ -266,11 +269,10 @@ pub(crate) fn png(
 
 /// Build the BSP for its trace events only; no file is written.
 pub(crate) fn build(session: &mut Session, editor: &LevelEditorState) -> Option<Task<JobOutcome>> {
-    if session.job_busy {
-        log::warn!("a job is already running");
+    if busy(session) {
         return None;
     }
-    let snapshot = snapshot(editor, "build")?;
+    let map = editor.map.clone()?;
     let opts = ExportOptions {
         nodes: session.effective_nodes_format(),
         ..ExportOptions::default()
@@ -285,21 +287,10 @@ pub(crate) fn build(session: &mut Session, editor: &LevelEditorState) -> Option<
     Some(spawn(
         move || JobOutcome::Build {
             document,
-            result: run_build(&snapshot, &map_name, &opts),
+            result: export_pwad(&map, &map_name, &opts, Vec::new(), true).map(|(_, events)| events),
         },
         lost,
     ))
-}
-
-fn run_build(
-    snapshot: &[u8],
-    map_name: &str,
-    opts: &ExportOptions,
-) -> Result<Vec<rbsp::BuildEvent>, String> {
-    let map: EditorMap = bincode::deserialize(snapshot).map_err(|e| e.to_string())?;
-    let (_bytes, events) = export_map_pwad_with_lumps_traced(&map, map_name, opts, Vec::new())
-        .map_err(|e| e.to_string())?;
-    Ok(events)
 }
 
 /// Write the play-test WAD from the clicked spot; the engine starts when the outcome arrives.
@@ -308,8 +299,7 @@ fn run_build(
     reason = "map and viewport coordinates deliberately use float precision; GPU and image records retain their packed widths"
 )]
 pub(crate) fn launch(session: &mut Session, editor: &LevelEditorState) -> Option<Task<JobOutcome>> {
-    if session.job_busy {
-        log::warn!("a job is already running");
+    if busy(session) {
         return None;
     }
     if let Some(child) = &mut session.launched
@@ -337,21 +327,20 @@ pub(crate) fn launch(session: &mut Session, editor: &LevelEditorState) -> Option
             return None;
         }
     };
-    let snapshot = snapshot(editor, "launch")?;
+    let map = map.clone();
     session.job_busy = true;
     let lost = JobOutcome::Launch {
         result: Err(LOST.to_owned()),
     };
     Some(spawn(
         move || JobOutcome::Launch {
-            result: write_launch(&snapshot, &plan, iwad),
+            result: write_launch(map, &plan, iwad),
         },
         lost,
     ))
 }
 
-fn write_launch(snapshot: &[u8], plan: &LaunchPlan, iwad: PathBuf) -> Result<LaunchWad, String> {
-    let mut map: EditorMap = bincode::deserialize(snapshot).map_err(|e| e.to_string())?;
+fn write_launch(mut map: EditorMap, plan: &LaunchPlan, iwad: PathBuf) -> Result<LaunchWad, String> {
     let wad = launch::export_launch_wad(&mut map, plan).map_err(|e| e.to_string())?;
     Ok(LaunchWad {
         wad,
@@ -401,7 +390,7 @@ fn animated_lump(animations: &[AnimDef]) -> Lump {
             is_texture: a.is_texture,
             end_name: a.end.as_str().to_owned(),
             start_name: a.start.as_str().to_owned(),
-            speed: a.speed.max(0) as u32,
+            speed: a.speed.max(0).unsigned_abs(),
         })
         .collect();
     Lump {
