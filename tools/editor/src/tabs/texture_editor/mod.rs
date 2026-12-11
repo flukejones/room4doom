@@ -17,7 +17,7 @@ use editor_core::{AnimDef, Name8, PatchPlacement};
 use iced::widget;
 use iced::widget::image::Handle;
 use iced::widget::scrollable::Viewport;
-use ui_common::draft::{Draft, NumberField};
+use ui_common::draft::{Draft, DraftKey, NumberField};
 use ui_common::virtual_list::ListScroll;
 
 use crate::app::action::Action;
@@ -92,15 +92,9 @@ pub(crate) enum Message {
         x: i32,
         y: i32,
     },
-    DraftUndo {
+    Draft {
         id: widget::Id,
-    },
-    DraftRedo {
-        id: widget::Id,
-    },
-    DraftStep {
-        id: widget::Id,
-        delta: i32,
+        key: DraftKey,
     },
 }
 
@@ -175,13 +169,11 @@ impl Message {
             self,
             Self::Number(..)
                 | Self::Step(..)
-                | Self::DraftStep { .. }
+                | Self::Draft { .. }
                 | Self::PatchNameInput(_)
                 | Self::TexturesScrolled(_)
                 | Self::PreviewDrag(_)
                 | Self::PreviewRelease
-                | Self::DraftUndo { .. }
-                | Self::DraftRedo { .. }
         )
     }
 }
@@ -329,24 +321,10 @@ impl TextureTab {
                 x,
                 y,
             } => return self.nudge(session, x, y),
-            Message::DraftUndo {
+            Message::Draft {
                 id,
-            } => self.draft_undo(&id),
-            Message::DraftRedo {
-                id,
-            } => {
-                if id == PATCH_NAME_FIELD {
-                    self.patch_name.redo();
-                }
-            }
-            Message::DraftStep {
-                id,
-                delta,
-            } => {
-                if let Some(field) = self.field(&id) {
-                    self.step_number(session, field, delta);
-                }
-            }
+                key,
+            } => self.draft(session, &id, key),
         }
         Action::None
     }
@@ -369,14 +347,30 @@ impl TextureTab {
         self.status = import::import_png(session, path).unwrap_or_else(str::to_owned);
     }
 
-    fn draft_undo(&mut self, id: &widget::Id) {
+    fn draft(&mut self, session: &mut Session, id: &widget::Id, key: DraftKey) {
         if *id == PATCH_NAME_FIELD {
-            self.patch_name.undo();
-        } else if let Some(draft) = self
-            .field(id)
-            .and_then(|field| self.numbers.get_mut(&field))
-        {
-            draft.field.undo();
+            match key {
+                DraftKey::Undo => {
+                    self.patch_name.undo();
+                }
+                DraftKey::Redo => {
+                    self.patch_name.redo();
+                }
+                DraftKey::Step(_) => {}
+            }
+            return;
+        }
+        let Some(field) = self.field(id) else {
+            return;
+        };
+        match key {
+            DraftKey::Undo => {
+                if let Some(draft) = self.numbers.get_mut(&field) {
+                    draft.field.undo();
+                }
+            }
+            DraftKey::Redo => {}
+            DraftKey::Step(delta) => self.step_number(session, field, delta),
         }
     }
 

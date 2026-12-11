@@ -210,8 +210,8 @@ impl Form for WallDraft {
         actions::rescale(self, cx.session, &cx.map.editor, cx.ratio);
     }
 
-    fn nudge(&mut self, cx: &mut Cx<'_>, x: i32, y: i32, coarse: bool) -> Damage {
-        actions::nudge(self, cx.session, &mut cx.map.editor, x, y, coarse)
+    fn nudge(&mut self, cx: &mut Cx<'_>, x: i32, y: i32) -> Damage {
+        actions::nudge(self, cx.session, &mut cx.map.editor, x, y)
     }
 }
 

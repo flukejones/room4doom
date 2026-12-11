@@ -95,7 +95,7 @@ pub(super) trait Form {
 
     fn picked(&mut self, _: PathField, _: String) {}
 
-    fn nudge(&mut self, _: &mut Cx<'_>, _: i32, _: i32, _: bool) -> Damage {
+    fn nudge(&mut self, _: &mut Cx<'_>, _: i32, _: i32) -> Damage {
         Damage::None
     }
 

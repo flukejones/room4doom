@@ -261,20 +261,14 @@ impl MapTab {
         commands: &[MapCommand],
     ) -> Action {
         let mut damage = Damage::None;
-        let mut actions = Vec::new();
+        let mut actions = Vec::with_capacity(commands.len());
         for &command in commands {
             let (done, action) = self.run(session, command);
             damage = damage.combine(done);
-            if !matches!(action, Action::None) {
-                actions.push(action);
-            }
+            actions.push(action);
         }
         self.apply(session, colours, damage);
-        match actions.len() {
-            0 => Action::None,
-            1 => actions.pop().expect("one action"),
-            _ => Action::Batch(actions),
-        }
+        Action::batch(actions)
     }
 
     fn key(
@@ -473,6 +467,7 @@ mod tests {
     use iced::widget::shader::{self, Program as _};
     use iced::{Event, Rectangle, Size, event, keyboard, mouse};
     use iced_test::simulator;
+    use ui_common::draft::DraftKey;
     use wad::WadData;
 
     use super::canvas::CanvasState;
@@ -621,8 +616,9 @@ mod tests {
         let submit = inspectors::Message::Submit;
         send(&mut tab, &mut session, Message::Inspector(submit.clone()));
         tab.editor.selection.replace(SelItem::Line(first));
-        let undo = inspectors::Message::DraftUndo {
+        let undo = inspectors::Message::Draft {
             id: FieldKey::LineTag.id(),
+            key: DraftKey::Undo,
         };
         send(&mut tab, &mut session, Message::Inspector(undo));
         send(&mut tab, &mut session, Message::Inspector(submit));
@@ -656,8 +652,9 @@ mod tests {
         send(&mut tab, &mut session, Message::Inspector(edit));
         let owner = Owner::Lines(vec![line]);
         let undo = |tab: &mut MapTab, session: &mut Session, id| {
-            let undo = inspectors::Message::DraftUndo {
+            let undo = inspectors::Message::Draft {
                 id,
+                key: DraftKey::Undo,
             };
             send(tab, session, Message::Inspector(undo));
             (

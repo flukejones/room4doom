@@ -10,6 +10,14 @@ use crate::widgets::{centered_label, control, text_field};
 
 const HISTORY_LIMIT: usize = 100;
 
+/// A key aimed at the focused field's draft history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftKey {
+    Undo,
+    Redo,
+    Step(i32),
+}
+
 pub struct Draft {
     text: String,
     baseline: String,

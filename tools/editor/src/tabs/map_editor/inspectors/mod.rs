@@ -12,6 +12,7 @@ use iced::Length;
 use iced::alignment::Vertical;
 use iced::widget::{self, Column, Row, Widget as _, scrollable};
 use ui_common::appearance::CanvasColors;
+use ui_common::draft::DraftKey;
 use ui_common::metrics::GAP;
 use ui_common::widgets::{button, label, scrollbar, text_field};
 use ui_common::{Element, form};
@@ -130,15 +131,9 @@ pub(crate) enum Message {
     ThingAngle(String),
     Draw(DrawField, String),
     Submit,
-    DraftUndo {
+    Draft {
         id: widget::Id,
-    },
-    DraftRedo {
-        id: widget::Id,
-    },
-    DraftStep {
-        id: widget::Id,
-        delta: i32,
+        key: DraftKey,
     },
     LineFlag(LineFlags, bool),
     LinePreset(i32),
@@ -150,14 +145,6 @@ pub(crate) enum Message {
     Browse(TexBrowseTarget),
     /// The inspector width a splitter drag asks for, in logical pixels.
     Resize(f32),
-}
-
-/// A draft key aimed at the focused field.
-#[derive(Clone, Copy)]
-enum Step {
-    Undo,
-    Redo,
-    By(i32),
 }
 
 impl FieldKey {
@@ -306,16 +293,10 @@ pub(super) fn update(
             tab.commit_draft(session, colours);
             return Action::Unfocus;
         }
-        Message::DraftUndo {
+        Message::Draft {
             id,
-        } => history(tab, &id, Step::Undo),
-        Message::DraftRedo {
-            id,
-        } => history(tab, &id, Step::Redo),
-        Message::DraftStep {
-            id,
-            delta,
-        } => history(tab, &id, Step::By(delta)),
+            key,
+        } => history(tab, &id, key),
         Message::Resize(width) => {
             tab.inspector_width = width.clamp(MIN_WIDTH, MAX_WIDTH);
             Damage::None
@@ -373,34 +354,34 @@ fn edit(tab: &mut MapTab, key: FieldKey, text: String) -> Damage {
 }
 
 /// Apply a draft key to the focused field: an inspector draft, the polygon sides or a trim parameter.
-fn history(tab: &mut MapTab, id: &widget::Id, step: Step) -> Damage {
+fn history(tab: &mut MapTab, id: &widget::Id, key: DraftKey) -> Damage {
     if *id == POLYGON_FIELD {
-        match step {
-            Step::Undo => {
+        match key {
+            DraftKey::Undo => {
                 tab.document.polygon.undo();
             }
-            Step::Redo => return Damage::None,
-            Step::By(delta) => {
+            DraftKey::Redo => return Damage::None,
+            DraftKey::Step(delta) => {
                 tab.document.polygon.step(delta);
             }
         }
         tab.set_polygon();
     } else if let Some(which) = TrimField::from_id(id) {
         let field = tab.document.trim_fields.field(which);
-        match step {
-            Step::Undo => {
+        match key {
+            DraftKey::Undo => {
                 field.undo();
             }
-            Step::Redo => {}
-            Step::By(delta) => {
+            DraftKey::Redo => {}
+            DraftKey::Step(delta) => {
                 field.step(delta);
             }
         }
-    } else if let Some(key) = FieldKey::from_id(id) {
-        match step {
-            Step::Undo => tab.document.drafts.undo(&tab.editor, key),
-            Step::Redo => tab.document.drafts.redo(&tab.editor, key),
-            Step::By(_) => {}
+    } else if let Some(field) = FieldKey::from_id(id) {
+        match key {
+            DraftKey::Undo => tab.document.drafts.undo(&tab.editor, field),
+            DraftKey::Redo => tab.document.drafts.redo(&tab.editor, field),
+            DraftKey::Step(_) => {}
         }
     }
     Damage::None

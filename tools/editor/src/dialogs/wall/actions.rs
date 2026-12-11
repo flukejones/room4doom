@@ -16,8 +16,6 @@ use crate::level_editor::preview::side_bands_tagged;
 use crate::level_editor::state::{Damage, TexSlot};
 use crate::undo::EditAction;
 
-const NUDGE_STEP: i32 = 1;
-const NUDGE_STEP_SHIFT: i32 = 10;
 /// Texel→px scale for the wall elevation.
 const WALL_PX_PER_UNIT: f32 = 2.0;
 /// Fit-box (logical px) for the wall elevation.
@@ -212,12 +210,10 @@ pub(crate) fn nudge(
     editor: &mut LevelEditorState,
     x: i32,
     y: i32,
-    coarse: bool,
 ) -> Damage {
-    let step = if coarse { NUDGE_STEP_SHIFT } else { NUDGE_STEP };
     if let Some(side) = offset_side_mut(&mut wall.edit, wall.selected_slot) {
-        side.x_offset = side.x_offset.saturating_add(x * step);
-        side.y_offset = side.y_offset.saturating_add(y * step);
+        side.x_offset = side.x_offset.saturating_add(x);
+        side.y_offset = side.y_offset.saturating_add(y);
     }
     let damage = write_through(wall, session, editor);
     show_offsets(wall);

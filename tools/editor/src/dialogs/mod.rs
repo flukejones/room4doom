@@ -25,7 +25,7 @@ use rfd::AsyncFileDialog;
 use serde::{Deserialize, Serialize};
 use ui_common::Element;
 use ui_common::appearance::CanvasColors;
-use ui_common::draft::Draft;
+use ui_common::draft::{Draft, DraftKey};
 use ui_common::form::actions as form_actions;
 use ui_common::metrics::{DIALOG_TITLE_SIZE, GAP, PADDING};
 use ui_common::virtual_list::{ListScroll, scroll_to_index};
@@ -116,20 +116,14 @@ pub(crate) enum Message {
         display: Option<Size>,
     },
     HealMap,
+    /// Arrow keys in Doom units; up is y −1.
     Nudge {
         x: i32,
         y: i32,
-        coarse: bool,
     },
-    DraftUndo {
+    Draft {
         id: widget::Id,
-    },
-    DraftRedo {
-        id: widget::Id,
-    },
-    DraftStep {
-        id: widget::Id,
-        delta: i32,
+        key: DraftKey,
     },
     Scrolled(Viewport),
     Cancel,
@@ -309,25 +303,14 @@ impl Dialogs {
             Message::Nudge {
                 x,
                 y,
-                coarse,
             } => {
-                self.nudge(session, map, colours, x, y, coarse);
+                self.nudge(session, map, colours, x, y);
                 Action::None
             }
-            Message::DraftUndo {
+            Message::Draft {
                 id,
-            } => self.draft_undo(session, &id),
-            Message::DraftRedo {
-                id,
-            } => self.draft_redo(session, &id),
-            Message::DraftStep {
-                id,
-                delta,
-            } => {
-                let damage = self.with_form(session, map, |form, cx| form.step(cx, &id, delta));
-                map.apply(session, colours, damage.unwrap_or(Damage::None));
-                Action::None
-            }
+                key,
+            } => self.draft(session, map, colours, &id, key),
             Message::Scrolled(viewport) => self.scrolled(viewport),
             Message::Cancel => Action::Task(self.close(session, map, colours, false)),
             Message::Apply => self.apply(session, map, colours),
@@ -423,7 +406,7 @@ impl Dialogs {
         };
         map.apply(session, colours, damage);
         let closed = self.close(session, map, colours, true);
-        batch([action, Action::Task(closed)])
+        Action::batch([action, Action::Task(closed)])
     }
 
     fn control(
@@ -447,7 +430,7 @@ impl Dialogs {
             Reply::Pick(target, name) => return self.pick(session, map, colours, target, name),
             Reply::Browse(field) => return self.browse(session, field),
         };
-        batch([action, self.follow(before)])
+        Action::batch([action, self.follow(before)])
     }
 
     fn run(
@@ -458,7 +441,7 @@ impl Dialogs {
         command: AppCommand,
     ) -> Action {
         let closed = self.close(session, map, colours, true);
-        Action::Batch(vec![Action::Command(command), Action::Task(closed)])
+        Action::batch([Action::Command(command), Action::Task(closed)])
     }
 
     fn pick(
@@ -476,7 +459,7 @@ impl Dialogs {
             Action::None
         };
         let closed = self.close(session, map, colours, true);
-        batch([picked, Action::Task(closed)])
+        Action::batch([picked, Action::Task(closed)])
     }
 
     fn heal(&mut self, session: &mut Session, map: &mut MapTab, colours: &CanvasColors) {
@@ -492,34 +475,41 @@ impl Dialogs {
         colours: &CanvasColors,
         x: i32,
         y: i32,
-        coarse: bool,
     ) {
         self.commit_draft(session, map, colours);
-        let damage = self.with_form(session, map, |form, cx| form.nudge(cx, x, y, coarse));
+        let damage = self.with_form(session, map, |form, cx| form.nudge(cx, x, y));
         map.apply(session, colours, damage.unwrap_or(Damage::None));
     }
 
-    fn draft_undo(&mut self, session: &mut Session, id: &widget::Id) -> Action {
-        let before = self.active_entry();
-        let Some(open) = self.current(session) else {
+    /// A step writes its number field; undo and redo walk the field's typed history.
+    fn draft(
+        &mut self,
+        session: &mut Session,
+        map: &mut MapTab,
+        colours: &CanvasColors,
+        id: &widget::Id,
+        key: DraftKey,
+    ) -> Action {
+        if let DraftKey::Step(delta) = key {
+            let damage = self.with_form(session, map, |form, cx| form.step(cx, id, delta));
+            map.apply(session, colours, damage.unwrap_or(Damage::None));
             return Action::None;
-        };
-        let form = open.form.as_mut();
-        if let Some(field) = form.number_field(id) {
-            field.undo();
-        } else if form.text_draft(id).is_some_and(Draft::undo) {
-            form.refilter(session);
         }
-        self.follow(before)
-    }
-
-    fn draft_redo(&mut self, session: &mut Session, id: &widget::Id) -> Action {
         let before = self.active_entry();
         let Some(open) = self.current(session) else {
             return Action::None;
         };
         let form = open.form.as_mut();
-        if form.text_draft(id).is_some_and(Draft::redo) {
+        let walk = if key == DraftKey::Redo {
+            Draft::redo
+        } else {
+            Draft::undo
+        };
+        if let Some(field) = form.number_field(id) {
+            if key == DraftKey::Undo {
+                field.undo();
+            }
+        } else if form.text_draft(id).is_some_and(walk) {
             form.refilter(session);
         }
         self.follow(before)
@@ -685,18 +675,6 @@ fn scrolling(content: Element<'_, Message>) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .boxed()
-}
-
-fn batch(actions: impl IntoIterator<Item = Action>) -> Action {
-    let mut actions: Vec<Action> = actions
-        .into_iter()
-        .filter(|action| !matches!(action, Action::None))
-        .collect();
-    match actions.len() {
-        0 => Action::None,
-        1 => actions.pop().expect("one action"),
-        _ => Action::Batch(actions),
-    }
 }
 
 #[cfg(test)]
@@ -928,9 +906,9 @@ pub(crate) mod tests {
         let dialog = fixture.open(DialogRequest::Wall(slot));
         fixture.type_offset(offset + 4);
 
-        fixture.send(Message::DraftStep {
+        fixture.send(Message::Draft {
             id: widget::Id::new("not-a-dialog-field"),
-            delta: 1,
+            key: DraftKey::Step(1),
         });
 
         assert_eq!(

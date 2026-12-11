@@ -370,11 +370,16 @@ impl EditorApp {
     }
 
     fn commit_drafts(&mut self) {
-        let colours = self.appearance.colours();
-        self.map.commit_draft(&mut self.session, colours);
-        self.textures.commit_draft(&mut self.session);
+        self.commit_tab_drafts();
         self.dialogs
-            .commit_draft(&mut self.session, &mut self.map, colours);
+            .commit_draft(&mut self.session, &mut self.map, self.appearance.colours());
+    }
+
+    /// The main window's fields; a dialog's draft stays pending.
+    fn commit_tab_drafts(&mut self) {
+        self.map
+            .commit_draft(&mut self.session, self.appearance.colours());
+        self.textures.commit_draft(&mut self.session);
     }
 
     /// Run a command, first asking when it would discard unsaved changes.
@@ -440,9 +445,7 @@ impl EditorApp {
     }
 
     fn dialog_message(&mut self, message: dialogs::Message) -> Task<Message> {
-        self.map
-            .commit_draft(&mut self.session, self.appearance.colours());
-        self.textures.commit_draft(&mut self.session);
+        self.commit_tab_drafts();
         self.update_dialog(message)
     }
 
@@ -655,9 +658,7 @@ impl EditorApp {
 
     fn dialog_event(&mut self, id: window::Id, event: window::Event) -> Task<Message> {
         if matches!(event, window::Event::Focused) {
-            self.map
-                .commit_draft(&mut self.session, self.appearance.colours());
-            self.textures.commit_draft(&mut self.session);
+            self.commit_tab_drafts();
             let forwarded = self.forward_window(id, event);
             return Task::batch([forwarded, self.query_focus()]);
         }
@@ -702,9 +703,7 @@ impl EditorApp {
         } = event
         {
             match key.as_ref() {
-                Key::Named(Named::Tab)
-                    if !(modifiers.control() || modifiers.alt() || modifiers.logo()) =>
-                {
+                Key::Named(Named::Tab) if keys::plain(*modifiers) => {
                     return self.traverse(modifiers.shift());
                 }
                 // A focused input drops focus on Escape without capturing the key.
@@ -961,6 +960,7 @@ mod tests {
     use iced_test::simulator::click;
     use rbsp::BuildEvent;
     use ui_common::appearance::{CanvasColors, ThemeMode};
+    use ui_common::draft::DraftKey;
     use ui_common::metrics::CHECKBOX_SIZE;
 
     use super::*;
@@ -1172,7 +1172,6 @@ mod tests {
         let _ = app.update(Message::Dialog(dialogs::Message::Nudge {
             x,
             y: 0,
-            coarse: false,
         }));
     }
 
@@ -1722,8 +1721,8 @@ mod tests {
         assert!(
             matches!(
                 stepped,
-                Some(Message::Dialog(dialogs::Message::DraftStep {
-                    delta: 1,
+                Some(Message::Dialog(dialogs::Message::Draft {
+                    key: DraftKey::Step(1),
                     ..
                 }))
             ),
@@ -1732,14 +1731,16 @@ mod tests {
 
         let _ = app.update(Message::TextFocus(None));
         let nudged = keys::route(&app.shell, &app.menu.model, &up);
-        assert!(matches!(
-            nudged,
-            Some(Message::Dialog(dialogs::Message::Nudge {
-                x: 0,
-                y: -1,
-                coarse: true
-            }))
-        ));
+        assert!(
+            matches!(
+                nudged,
+                Some(Message::Dialog(dialogs::Message::Nudge {
+                    x: 0,
+                    y: -10
+                }))
+            ),
+            "Shift-Up nudges ten units up"
+        );
     }
 
     #[test]

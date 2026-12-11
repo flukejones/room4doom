@@ -3,6 +3,7 @@
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key, Modifiers};
 use iced::window;
+use ui_common::draft::DraftKey;
 use ui_common::menu::Menu;
 
 use crate::app::menus::MenuAction;
@@ -15,14 +16,6 @@ use crate::tabs::wad_browser::{self, Nav};
 
 const NUDGE: i32 = 1;
 const NUDGE_FAST: i32 = 10;
-
-/// A key aimed at the focused field's draft history.
-#[derive(Clone, Copy)]
-enum DraftKey {
-    Undo,
-    Redo,
-    Step(i32),
-}
 
 /// Only presses route: an open menu captures presses but not releases or modifier changes.
 pub(crate) fn route(
@@ -60,11 +53,10 @@ pub(crate) fn route(
         };
     }
     if dialog.is_some() {
-        return arrow(key).map(|(x, y)| {
+        return nudge(key, *modifiers).map(|(x, y)| {
             Message::Dialog(dialogs::Message::Nudge {
                 x,
                 y,
-                coarse: modifiers.shift(),
             })
         });
     }
@@ -133,53 +125,29 @@ fn draft(shell: &Shell, key: DraftKey) -> Option<Message> {
         .focused_window
         .is_some_and(|window| window != shell.main)
     {
-        let message = match key {
-            DraftKey::Undo => dialogs::Message::DraftUndo {
-                id,
-            },
-            DraftKey::Redo => dialogs::Message::DraftRedo {
-                id,
-            },
-            DraftKey::Step(delta) => dialogs::Message::DraftStep {
-                id,
-                delta,
-            },
-        };
-        return Some(Message::Dialog(message));
+        return Some(Message::Dialog(dialogs::Message::Draft {
+            id,
+            key,
+        }));
     }
     match shell.tab {
-        Tab::Map => {
-            let message = match key {
-                DraftKey::Undo => inspectors::Message::DraftUndo {
-                    id,
-                },
-                DraftKey::Redo => inspectors::Message::DraftRedo {
-                    id,
-                },
-                DraftKey::Step(delta) => inspectors::Message::DraftStep {
-                    id,
-                    delta,
-                },
-            };
-            Some(Message::Map(map_editor::Message::Inspector(message)))
-        }
-        Tab::Textures => {
-            let message = match key {
-                DraftKey::Undo => texture_editor::Message::DraftUndo {
-                    id,
-                },
-                DraftKey::Redo => texture_editor::Message::DraftRedo {
-                    id,
-                },
-                DraftKey::Step(delta) => texture_editor::Message::DraftStep {
-                    id,
-                    delta,
-                },
-            };
-            Some(Message::Textures(message))
-        }
+        Tab::Map => Some(Message::Map(map_editor::Message::Inspector(
+            inspectors::Message::Draft {
+                id,
+                key,
+            },
+        ))),
+        Tab::Textures => Some(Message::Textures(texture_editor::Message::Draft {
+            id,
+            key,
+        })),
         Tab::Project => None,
     }
+}
+
+/// No modifier other than Shift is held.
+pub(crate) fn plain(modifiers: Modifiers) -> bool {
+    !(modifiers.control() || modifiers.alt() || modifiers.logo())
 }
 
 /// An arrow key as a unit direction; up is y −1.
@@ -194,7 +162,7 @@ fn arrow(key: &Key) -> Option<(i32, i32)> {
 }
 
 fn map_key(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Option<MapCommand> {
-    if modifiers.control() || modifiers.alt() || modifiers.logo() {
+    if !plain(modifiers) {
         return None;
     }
     let shift = modifiers.shift();
@@ -227,7 +195,7 @@ fn map_key(key: &Key, modified_key: &Key, modifiers: Modifiers) -> Option<MapCom
 }
 
 fn nudge(key: &Key, modifiers: Modifiers) -> Option<(i32, i32)> {
-    if modifiers.control() || modifiers.alt() || modifiers.logo() {
+    if !plain(modifiers) {
         return None;
     }
     let step = if modifiers.shift() { NUDGE_FAST } else { NUDGE };
@@ -235,7 +203,7 @@ fn nudge(key: &Key, modifiers: Modifiers) -> Option<(i32, i32)> {
 }
 
 fn browse(key: &Key, modifiers: Modifiers) -> Option<Nav> {
-    if modifiers.control() || modifiers.alt() || modifiers.logo() {
+    if !plain(modifiers) {
         return None;
     }
     match key.as_ref() {
