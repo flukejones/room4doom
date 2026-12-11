@@ -200,7 +200,7 @@ impl WadTab {
         true
     }
 
-    /// The session's WAD files, shared rather than read again; the IWAD comes first.
+    /// One entry per session WAD file, IWAD first; clones share the session's bytes.
     fn load_wads(&mut self, session: &mut Session) {
         self.wireframes.clear();
         session.ensure_wad();

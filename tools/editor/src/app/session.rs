@@ -32,7 +32,7 @@ pub(crate) struct Session {
     pub(crate) iwad: Option<PathBuf>,
     /// Live PWAD list; `ensure_wad` appends to the WAD, persisted to project on Save.
     pub(crate) pwads: Vec<PathBuf>,
-    /// The IWAD then each readable PWAD, each file read once; empty until `ensure_wad`.
+    /// The IWAD then each readable PWAD; empty until `ensure_wad`.
     pub(crate) wad_files: Vec<WadData>,
     /// `wad_files` merged, later lumps overriding earlier.
     pub(crate) wad_data: Option<WadData>,
