@@ -101,10 +101,7 @@ pub fn encode_texture_lumps(
         for rec in &records {
             data.extend_from_slice(rec);
         }
-        lumps.push(Lump {
-            name: format!("TEXTURE{}", set_index + 1),
-            data,
-        });
+        lumps.push(Lump::new(format!("TEXTURE{}", set_index + 1), data));
     }
 
     // Register imported patches so they appear in PNAMES even unreferenced.
@@ -117,11 +114,7 @@ pub fn encode_texture_lumps(
     for name in &pnames {
         pnames_data.extend_from_slice(name);
     }
-    let pnames_lump = Lump {
-        name: "PNAMES".to_owned(),
-        data: pnames_data,
-    };
-    Ok((lumps, pnames_lump))
+    Ok((lumps, Lump::new("PNAMES", pnames_data)))
 }
 
 fn field_i16(tex: &TextureDef, what: &'static str, value: i32) -> Result<i16, TextureLumpError> {

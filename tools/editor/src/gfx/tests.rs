@@ -1,3 +1,5 @@
+use std::slice;
+
 use editor_core::Name8;
 use iced::widget::image::Handle;
 use wad::WadData;
@@ -43,7 +45,7 @@ fn flat_is_row_major_passthrough() {
 #[test]
 fn cache_serves_doom1_assets() {
     let wad = WadData::new(&test_utils::doom1_wad_path());
-    let assets = EditorAssets::load(&[test_utils::doom1_wad_path()], &wad, None);
+    let assets = EditorAssets::load(slice::from_ref(&wad), &wad, None);
     let mut cache = GfxCache::new(&assets);
     assert!(assets.textures().len() > 100);
     assert!(assets.iwad_flats().len() > 30);
@@ -66,7 +68,7 @@ fn cache_serves_doom1_assets() {
 #[test]
 fn thumbnails_follow_a_texture_set_that_grows() {
     let wad = WadData::new(&test_utils::doom1_wad_path());
-    let mut assets = EditorAssets::load(&[test_utils::doom1_wad_path()], &wad, None);
+    let mut assets = EditorAssets::load(slice::from_ref(&wad), &wad, None);
     let mut cache = GfxCache::new(&assets);
     let first = cache.texture_image(&assets, &wad, 0);
 

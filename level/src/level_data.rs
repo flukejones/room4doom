@@ -1004,7 +1004,7 @@ fn load_or_build_bsp(
     sky_pic: Option<usize>,
 ) -> (rbsp::BspOutput, Bsp3dLump) {
     if let Some(data) = find_map_lump(wad, map_name, "RBSP") {
-        if let Some(found) = read_rbsp_lump(&data) {
+        if let Some(found) = read_rbsp_lump(data) {
             info!("{map_name}: Loaded RBSP lump from WAD");
             return found;
         }
@@ -1172,7 +1172,7 @@ fn rbsp_cache_path(
         .join("rbsp");
     let mut hasher = DefaultHasher::new();
     for lump in ["VERTEXES", "LINEDEFS", "SIDEDEFS", "SECTORS"] {
-        hasher.write(&find_map_lump(wad, map_name, lump).unwrap_or_default());
+        hasher.write(find_map_lump(wad, map_name, lump).unwrap_or_default());
     }
     hasher.write_u8(has_sky as u8);
     hasher.write_u8(sky_fillers as u8);
@@ -1204,12 +1204,12 @@ fn write_rbsp_cache(path: &Path, output: &rbsp::BspOutput, lump3d: &Bsp3dLump) {
 }
 
 /// Find raw lump data for a named lump within a map.
-fn find_map_lump(wad: &WadData, map_name: &str, lump_name: &str) -> Option<Vec<u8>> {
+fn find_map_lump<'a>(wad: &'a WadData, map_name: &str, lump_name: &str) -> Option<&'a [u8]> {
     let lumps = wad.lumps();
     let marker_idx = lumps.iter().rposition(|l| l.name == map_name)?;
     for lump in &lumps[marker_idx + 1..] {
         if lump.name == lump_name {
-            return Some(lump.data.clone());
+            return Some(&lump.data);
         }
         // Stop at next map marker.
         if lump.data.is_empty() && lump.name.len() >= 4 {

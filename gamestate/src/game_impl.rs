@@ -228,7 +228,7 @@ impl Game {
         if lump.data[..4] == MUS_ID {
             read_mus_to_midi(&lump.data)
         } else {
-            Some(lump.data.clone())
+            Some(lump.data.to_vec())
         }
     }
 }

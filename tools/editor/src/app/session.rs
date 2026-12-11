@@ -32,6 +32,9 @@ pub(crate) struct Session {
     pub(crate) iwad: Option<PathBuf>,
     /// Live PWAD list; `ensure_wad` appends to the WAD, persisted to project on Save.
     pub(crate) pwads: Vec<PathBuf>,
+    /// The IWAD then each readable PWAD, each file read once; empty until `ensure_wad`.
+    pub(crate) wad_files: Vec<WadData>,
+    /// `wad_files` merged, later lumps overriding earlier.
     pub(crate) wad_data: Option<WadData>,
     /// Palette, textures, patches, animations. Built from IWAD + project on first use.
     pub(crate) assets: Option<EditorAssets>,
@@ -61,6 +64,7 @@ impl Session {
             wad_maps: Vec::new(),
             iwad,
             pwads: Vec::new(),
+            wad_files: Vec::new(),
             wad_data: None,
             assets: None,
             assets_dirty: false,
@@ -125,19 +129,22 @@ impl Session {
         let Some(iwad) = &self.iwad else {
             return false;
         };
-        let mut wad = match WadData::try_new(iwad) {
+        let iwad = match WadData::try_new(iwad) {
             Ok(wad) => wad,
             Err(e) => {
                 log::error!("open IWAD {}: {e}", iwad.display());
                 return false;
             }
         };
+        let mut files = vec![iwad];
         for pwad in &self.pwads {
-            if let Err(e) = wad.try_add_file(pwad) {
-                log::warn!("skipping unreadable PWAD {}: {e}", pwad.display());
+            match WadData::try_new(pwad) {
+                Ok(wad) => files.push(wad),
+                Err(e) => log::warn!("skipping unreadable PWAD {}: {e}", pwad.display()),
             }
         }
-        self.wad_data = Some(wad);
+        self.wad_data = WadData::merge(&files);
+        self.wad_files = files;
         true
     }
 
@@ -148,13 +155,12 @@ impl Session {
         if !self.ensure_wad() {
             return false;
         }
-        let mut paths = Vec::new();
-        if let Some(iwad) = &self.iwad {
-            paths.push(iwad.clone());
-        }
-        paths.extend(self.pwads.iter().cloned());
         let wad = self.wad_data.as_ref().expect("ensured above");
-        self.assets = Some(EditorAssets::load(&paths, wad, self.project.as_ref()));
+        self.assets = Some(EditorAssets::load(
+            &self.wad_files,
+            wad,
+            self.project.as_ref(),
+        ));
         true
     }
 
@@ -176,6 +182,7 @@ impl Session {
             .resource_generation
             .checked_add(1)
             .expect("resource generation exhausted");
+        self.wad_files.clear();
         self.wad_data = None;
         self.assets = None;
         self.assets_dirty = false;

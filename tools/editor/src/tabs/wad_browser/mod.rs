@@ -83,7 +83,6 @@ pub(crate) enum Message {
 struct LoadedWad {
     name: String,
     is_iwad: bool,
-    path: PathBuf,
     wad: WadData,
     /// Decoded on the first image preview from this WAD alone.
     assets: Option<EditorAssets>,
@@ -168,19 +167,19 @@ impl WadTab {
     }
 
     /// Reload when the WAD set or the project folder changed.
-    pub(crate) fn refresh(&mut self, session: &Session) {
+    pub(crate) fn refresh(&mut self, session: &mut Session) {
         self.sync_sources(session);
     }
 
     /// Re-read the project folder on activation, keeping WAD decode caches.
-    pub(crate) fn activate(&mut self, session: &Session) {
+    pub(crate) fn activate(&mut self, session: &mut Session) {
         if !self.sync_sources(session) {
             self.rebuild_tree(session);
         }
     }
 
     /// Returns whether the tree was rebuilt.
-    fn sync_sources(&mut self, session: &Session) -> bool {
+    fn sync_sources(&mut self, session: &mut Session) -> bool {
         if self
             .sources
             .as_ref()
@@ -201,27 +200,22 @@ impl WadTab {
         true
     }
 
-    fn load_wads(&mut self, session: &Session) {
-        self.wads.clear();
+    /// The session's WAD files, shared rather than read again; the IWAD comes first.
+    fn load_wads(&mut self, session: &mut Session) {
         self.wireframes.clear();
-        let sources = session
-            .iwad
+        session.ensure_wad();
+        self.wads = session
+            .wad_files
             .iter()
-            .map(|path| (path, true))
-            .chain(session.pwads.iter().map(|path| (path, false)));
-        for (path, is_iwad) in sources {
-            match WadData::try_new(path) {
-                Ok(wad) => self.wads.push(LoadedWad {
-                    name: tree::file_name(path),
-                    is_iwad,
-                    path: path.clone(),
-                    wad,
-                    assets: None,
-                    gfx: None,
-                }),
-                Err(error) => log::warn!("Skipping unreadable WAD {}: {error}", path.display()),
-            }
-        }
+            .enumerate()
+            .map(|(index, wad)| LoadedWad {
+                name: tree::file_name(wad.path()),
+                is_iwad: index == 0,
+                wad: wad.clone(),
+                assets: None,
+                gfx: None,
+            })
+            .collect();
         self.selected_node = None;
         self.selected_wad = None;
         self.selected_lump = None;

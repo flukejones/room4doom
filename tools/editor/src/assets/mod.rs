@@ -13,7 +13,6 @@ pub use texture_compose::{
 
 use std::collections::{HashMap, HashSet};
 use std::mem;
-use std::path::PathBuf;
 
 use editor_core::{
     AnimDef, EditorMap, ImportedPatch, Name8, Project, TextureDef, TextureGroup, TextureMode,
@@ -100,22 +99,19 @@ pub(crate) struct EditorAssets {
 }
 
 impl EditorAssets {
-    /// Load assets from `wad_paths` (IWAD first); each path opens separately so `TEXTURE<n>` lumps get provenance-tagged groups, the merged `wad` view supplies palette/colormaps/flats/animations.
-    pub fn load(wad_paths: &[PathBuf], wad: &WadData, project: Option<&Project>) -> Self {
+    /// Load assets from `files` (IWAD first), each alone so `TEXTURE<n>` lumps get provenance-tagged groups; `wad`, the files merged, supplies palette/colormaps/flats/animations.
+    pub fn load(files: &[WadData], wad: &WadData, project: Option<&Project>) -> Self {
         let palette = load_palette(wad).unwrap_or(WadPalette([wad::types::BLACK; 256]));
         let colormaps = load_colormaps(wad);
 
         let mut texture_groups = Vec::new();
-        for path in wad_paths {
-            let name = path
+        for file in files {
+            let name = file
+                .path()
                 .file_name()
                 .and_then(|s| s.to_str())
-                .unwrap_or("?")
-                .to_owned();
-            match WadData::try_new(path) {
-                Ok(w) => texture_groups.extend(import_wad_texture_groups(&name, &w)),
-                Err(e) => log::warn!("skipping unreadable WAD {}: {e}", path.display()),
-            }
+                .unwrap_or("?");
+            texture_groups.extend(import_wad_texture_groups(name, file));
         }
 
         let iwad_flats = load_iwad_flats(wad);
@@ -489,6 +485,8 @@ fn load_iwad_animations(wad: &WadData) -> Vec<AnimDef> {
 
 #[cfg(test)]
 mod tests {
+    use std::slice;
+
     use editor_core::{DenseLineDef, DenseMap, DenseSideDef, LineFlags, Vertex};
 
     use super::*;
@@ -505,7 +503,7 @@ mod tests {
             speed: 6,
         };
         project.animations.push(custom);
-        let mut assets = EditorAssets::load(std::slice::from_ref(&path), &wad, Some(&project));
+        let mut assets = EditorAssets::load(slice::from_ref(&wad), &wad, Some(&project));
         let builtins = assets.vanilla_animations();
         assert!(builtins.iter().any(|animation| {
             !animation.is_texture
@@ -529,7 +527,7 @@ mod tests {
             [custom],
             "viewing defaults must not export them as custom ANIMATED entries"
         );
-        let reopened = EditorAssets::load(std::slice::from_ref(&path), &wad, Some(&project));
+        let reopened = EditorAssets::load(slice::from_ref(&wad), &wad, Some(&project));
         assert!(
             reopened
                 .vanilla_animations()

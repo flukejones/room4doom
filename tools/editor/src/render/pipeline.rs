@@ -1524,9 +1524,11 @@ fn read_texture_rgba(
 mod tests {
     use std::collections::BTreeSet;
     use std::hash::Hash;
+    use std::slice;
 
     use editor_core::{ArenaKey, EditorMap, LineKey, SectorKey, VertKey, move_vertices};
     use ui_common::appearance::CanvasColors;
+    use wad::WadData;
 
     use super::*;
     use crate::app::preferences::EditorPreferences;
@@ -1766,7 +1768,7 @@ mod tests {
     }
 
     fn e1m2() -> EditorMap {
-        let wad = wad::WadData::new(&test_utils::doom1_wad_path());
+        let wad = WadData::new(&test_utils::doom1_wad_path());
         editor_core::import_wad_map(&wad, "E1M2").expect("E1M2 imports")
     }
 
@@ -2207,9 +2209,9 @@ mod tests {
         reason = "map and viewport coordinates deliberately use float precision; GPU and image records retain their packed widths"
     )]
     fn surface3d_renders_with_depth() {
-        let wad = wad::WadData::new(&test_utils::doom1_wad_path());
+        let wad = WadData::new(&test_utils::doom1_wad_path());
         let map = editor_core::import_wad_map(&wad, "E1M1").expect("E1M1 imports");
-        let mut assets = EditorAssets::load(&[test_utils::doom1_wad_path()], &wad, None);
+        let mut assets = EditorAssets::load(slice::from_ref(&wad), &wad, None);
         assets.set_map_wad("doom1.wad");
         let names = atlas::collect_wall_names(&assets, &map);
         assets.ensure_composed(&names, &wad);

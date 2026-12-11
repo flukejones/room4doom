@@ -356,10 +356,7 @@ fn project_lumps(session: &Session) -> Vec<Lump> {
     };
     let mut lumps = Vec::new();
     for patch in &project.imported_patches {
-        lumps.push(Lump {
-            name: patch.name.as_str().to_owned(),
-            data: patch.lump.clone(),
-        });
+        lumps.push(Lump::new(patch.name.as_str(), patch.lump.clone()));
     }
     let edited: Vec<Vec<TextureDef>> = project
         .textures
@@ -393,8 +390,5 @@ fn animated_lump(animations: &[AnimDef]) -> Lump {
             speed: a.speed.max(0).unsigned_abs(),
         })
         .collect();
-    Lump {
-        name: "ANIMATED".to_owned(),
-        data: encode_animated(&entries),
-    }
+    Lump::new("ANIMATED", encode_animated(&entries))
 }

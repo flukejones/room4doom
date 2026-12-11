@@ -114,16 +114,12 @@ mod tests {
     use super::*;
     use crate::WadData;
 
-    fn lump(name: &str, data: &[u8]) -> Lump {
-        Lump {
-            name: name.to_owned(),
-            data: data.to_vec(),
-        }
-    }
-
     #[test]
     fn header_and_directory_layout() {
-        let lumps = [lump("E1M1", &[]), lump("THINGS", &[1, 2, 3, 4])];
+        let lumps = [
+            Lump::new("E1M1", vec![]),
+            Lump::new("THINGS", vec![1, 2, 3, 4]),
+        ];
         let bytes = write_pwad(&lumps).expect("valid names serialize");
 
         assert_eq!(&bytes[0..4], b"PWAD");
@@ -148,7 +144,7 @@ mod tests {
 
     #[test]
     fn long_name_rejected() {
-        let lumps = [lump("WAYTOOLONG", &[])];
+        let lumps = [Lump::new("WAYTOOLONG", vec![])];
         let err = write_pwad(&lumps).expect_err("10-byte name invalid");
         assert!(matches!(err, WadWriteError::NameTooLong(_)), "{err}");
     }
@@ -165,8 +161,8 @@ mod tests {
     #[test]
     fn written_pwad_reads_back_with_wad_crate() {
         let lumps = [
-            lump("E1M1", &[]),
-            lump("THINGS", &[9, 8, 7, 6, 5, 4, 3, 2, 1, 0]),
+            Lump::new("E1M1", vec![]),
+            Lump::new("THINGS", vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0]),
         ];
         let path = std::env::temp_dir().join("editor_wad_write_test.wad");
         save_pwad(&path, &lumps).expect("temp file writes");
@@ -174,7 +170,7 @@ mod tests {
         let wad = WadData::new(&path);
         assert!(wad.lump_exists("E1M1"));
         let things = wad.get_lump("THINGS").expect("THINGS exists");
-        assert_eq!(things.data, lumps[1].data);
+        assert_eq!(*things.data, *lumps[1].data);
 
         std::fs::remove_file(&path).ok();
     }

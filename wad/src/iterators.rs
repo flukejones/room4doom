@@ -356,13 +356,13 @@ mod tests {
             "E1M1", "THINGS", "LINEDEFS", "SIDEDEFS", "VERTEXES", "SEGS", "SSECTORS", "NODES",
         ]
         .into_iter()
-        .map(|name| Lump {
-            name: name.to_owned(),
-            data: if name == "NODES" {
+        .map(|name| {
+            let data = if name == "NODES" {
                 b"XNOD".to_vec()
             } else {
                 Vec::new()
-            },
+            };
+            Lump::new(name, data)
         })
         .collect();
         let path =

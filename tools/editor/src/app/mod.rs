@@ -489,7 +489,7 @@ impl EditorApp {
         self.cancel_drags();
         self.shell.tab = tab;
         match tab {
-            Tab::Project => self.wad.activate(&self.session),
+            Tab::Project => self.wad.activate(&mut self.session),
             Tab::Textures => self.textures.activate(&mut self.session),
             Tab::Map => {}
         }
@@ -799,7 +799,7 @@ impl EditorApp {
             self.map
                 .sync_assets(&mut self.session, self.appearance.colours());
         }
-        self.wad.refresh(&self.session);
+        self.wad.refresh(&mut self.session);
         tasks.push(menus::refresh(self));
         self.refresh_title();
         Task::batch(tasks)

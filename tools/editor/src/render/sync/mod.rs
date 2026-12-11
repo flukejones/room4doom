@@ -704,20 +704,10 @@ mod tests {
             .unwrap()
             .get_lump("PNAMES")
             .unwrap()
-            .data
             .clone();
         save_pwad(
             &path,
-            &[
-                Lump {
-                    name: "PLAYPAL".into(),
-                    data: [255, 0, 0].repeat(256),
-                },
-                Lump {
-                    name: "PNAMES".into(),
-                    data: pnames,
-                },
-            ],
+            &[Lump::new("PLAYPAL", [255, 0, 0].repeat(256)), pnames],
         )
         .unwrap();
         assert!(session.add_pwad(path.clone()));

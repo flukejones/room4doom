@@ -1,7 +1,9 @@
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::Display;
 use std::hash::{Hash as _, Hasher as _};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::{fmt, fs, io, str};
 
 use crate::types::{GameMission, GameMode, WadBlockMap};
@@ -116,14 +118,71 @@ impl fmt::Debug for WadHeader {
 /// | 0x00-0x03  | unsigned int | Offset value to the start of the lump data in the WAD file |
 /// | 0x04-0x07  | unsigned int | The size of the lump in bytes                              |
 /// | 0x08-0x0f  | 8 ASCII char | ASCII holding the name of the lump                         |
+#[derive(Clone)]
 pub struct Lump {
     /// Name for the lump data
     pub name: String,
-    /// The Index in to `WadData.file_data`
-    pub data: Vec<u8>,
+    pub data: LumpData,
+}
+
+/// One lump's bytes: a range of a buffer every lump read from the same file shares.
+#[derive(Clone)]
+pub struct LumpData {
+    buffer: Arc<[u8]>,
+    start: usize,
+    end: usize,
+}
+
+impl LumpData {
+    /// `buffer[start..end]`; panics when the range is outside `buffer`.
+    fn slice(buffer: &Arc<[u8]>, start: usize, end: usize) -> Self {
+        assert!(
+            start <= end && end <= buffer.len(),
+            "lump range {start}..{end} overruns a {} byte WAD",
+            buffer.len()
+        );
+        Self {
+            buffer: Arc::clone(buffer),
+            start,
+            end,
+        }
+    }
+}
+
+impl Deref for LumpData {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.buffer[self.start..self.end]
+    }
+}
+
+impl AsRef<[u8]> for LumpData {
+    fn as_ref(&self) -> &[u8] {
+        self
+    }
+}
+
+impl From<Vec<u8>> for LumpData {
+    fn from(bytes: Vec<u8>) -> Self {
+        let end = bytes.len();
+        Self {
+            buffer: bytes.into(),
+            start: 0,
+            end,
+        }
+    }
 }
 
 impl Lump {
+    /// A lump built in memory rather than read from a WAD.
+    pub fn new(name: impl Into<String>, data: Vec<u8>) -> Self {
+        Self {
+            name: name.into(),
+            data: data.into(),
+        }
+    }
+
     pub fn read_i16(&self, offset: usize) -> i16 {
         i16::from_le_bytes([self.data[offset], self.data[offset + 1]])
     }
@@ -177,7 +236,8 @@ impl fmt::Debug for Lump {
 }
 
 /// "Where's All (the) Data": contains the WAD in memory, plus an array of
-/// directories telling us where each data lump starts
+/// directories telling us where each data lump starts. Clones share the lump bytes.
+#[derive(Clone)]
 pub struct WadData {
     pub(super) lumps: Vec<Lump>,
     file_path: PathBuf,
@@ -199,13 +259,27 @@ impl WadData {
 
     /// Fallible [`WadData::new`]: errors instead of panicking on an unreadable file.
     pub fn try_new(file_path: &Path) -> io::Result<Self> {
-        let file_data = fs::read(file_path)?;
         let mut wad = Self {
             lumps: Vec::new(),
             file_path: file_path.into(),
         };
-        wad.cache_lumps(&file_data);
+        wad.cache_lumps(&fs::read(file_path)?.into());
         Ok(wad)
+    }
+
+    /// One lump list over `wads` in order, so later lumps override earlier ones; named after the first.
+    pub fn merge(wads: &[Self]) -> Option<Self> {
+        let (first, rest) = wads.split_first()?;
+        let mut merged = first.clone();
+        for wad in rest {
+            merged.lumps.extend_from_slice(&wad.lumps);
+        }
+        Some(merged)
+    }
+
+    /// The file this WAD was read from; for a merge, the first file.
+    pub fn path(&self) -> &Path {
+        &self.file_path
     }
 
     /// The 4-byte WAD identifier (`"IWAD"` or `"PWAD"`) of the file at `path`,
@@ -240,8 +314,7 @@ impl WadData {
 
     /// Fallible [`WadData::add_file`]: errors instead of panicking on an unreadable file.
     pub fn try_add_file(&mut self, file_path: &Path) -> io::Result<()> {
-        let file_data = fs::read(file_path)?;
-        self.cache_lumps(&file_data);
+        self.cache_lumps(&fs::read(file_path)?.into());
         Ok(())
     }
 
@@ -262,7 +335,7 @@ impl WadData {
 
     /// Read a single 16-byte directory entry at `ofs` and extract the lump
     /// data it points to.
-    fn read_dir_data(ofs: usize, file: &[u8]) -> Lump {
+    fn read_dir_data(ofs: usize, file: &Arc<[u8]>) -> Lump {
         let mut n = [b'\n'; 8]; // length is 8 slots total
         for (i, slot) in n.iter_mut().enumerate() {
             *slot = file[ofs + 8 + i];
@@ -274,7 +347,7 @@ impl WadData {
             i32::from_le_bytes([file[ofs], file[ofs + 1], file[ofs + 2], file[ofs + 3]]) as usize;
 
         Lump {
-            data: file[offset..offset + size].to_owned(),
+            data: LumpData::slice(file, offset, offset + size),
             name: str::from_utf8(&n)
                 .expect("Invalid lump name")
                 .trim_end_matches('\u{0}')
@@ -285,7 +358,7 @@ impl WadData {
     }
 
     /// Read the directory and cache every lump's data into `self.lumps`.
-    fn cache_lumps(&mut self, file: &[u8]) {
+    fn cache_lumps(&mut self, file: &Arc<[u8]>) {
         let header = Self::read_header(file);
         self.lumps.reserve_exact(header.dir_count as usize);
 
@@ -371,7 +444,7 @@ impl WadData {
     /// UDMF maps store `TEXTMAP` immediately after the map marker.
     pub fn read_textmap(&self, map_name: &str) -> Option<&[u8]> {
         let lump = self.find_lump_for_map(map_name, MapLump::Things)?;
-        (lump.name == "TEXTMAP").then_some(lump.data.as_slice())
+        (lump.name == "TEXTMAP").then_some(&*lump.data)
     }
 
     /// Parse the UMAPINFO lump if present.
@@ -477,7 +550,7 @@ impl WadData {
             if info.data.is_empty() {
                 return None;
             }
-            return Some(info.data.clone());
+            return Some(info.data.to_vec());
         }
         None
     }
@@ -500,14 +573,19 @@ impl WadData {
 
 #[cfg(test)]
 mod tests {
-    use crate::types::{GameMission, GameMode};
-    use crate::wad::WadData;
     use std::fs;
+    use std::path::Path;
+    use std::sync::Arc;
 
     use test_utils::doom1_wad_path;
 
-    fn read_file(file_path: impl AsRef<std::path::Path>) -> Vec<u8> {
-        fs::read(file_path).unwrap()
+    use crate::types::{GameMission, GameMode};
+    use crate::wad::WadData;
+
+    fn read_file(file_path: impl AsRef<Path>) -> Arc<[u8]> {
+        fs::read(file_path)
+            .expect("the committed doom1.wad fixture is readable")
+            .into()
     }
 
     #[test]

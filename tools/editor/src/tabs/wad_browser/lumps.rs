@@ -124,14 +124,13 @@ impl WadTab {
     fn lump_image(&mut self, index: usize, name: &str, kind: LumpKind) -> Option<Handle> {
         let LoadedWad {
             name: wad_name,
-            path,
             wad,
             assets,
             gfx,
             ..
         } = &mut self.wads[index];
         let assets = assets.get_or_insert_with(|| {
-            let mut assets = EditorAssets::load(slice::from_ref(path), wad, None);
+            let mut assets = EditorAssets::load(slice::from_ref(wad), wad, None);
             assets.set_map_wad(wad_name);
             assets
         });

@@ -404,7 +404,7 @@ impl SubsystemTrait for Intermission {
             if let Some(lump) = wad.get_lump(backdrop) {
                 self.inter_text_bg = Some(WadFlat {
                     name: backdrop.to_owned(),
-                    data: lump.data.clone(),
+                    data: lump.data.to_vec(),
                 });
             }
         }

@@ -293,7 +293,7 @@ fn find_map_lump_data(wad: &WadData, map_name: &str, lump_name: &str) -> Option<
             break;
         }
         if lump.name == lump_name {
-            return Some(lump.data.clone());
+            return Some(lump.data.to_vec());
         }
     }
     None

@@ -75,14 +75,18 @@ fn swap_in(assets: &mut EditorAssets, snapshot: TexSnapshot) -> TexSnapshot {
 
 #[cfg(test)]
 mod tests {
+    use std::slice;
+
+    use wad::WadData;
+
     use super::*;
     use crate::assets::texture_compose::TRANSPARENT_INDEX;
 
     #[test]
     fn moving_patches_invalidates_a_composed_wad_texture() {
         let path = test_utils::doom1_wad_path();
-        let wad = wad::WadData::new(&path);
-        let mut assets = EditorAssets::load(std::slice::from_ref(&path), &wad, None);
+        let wad = WadData::new(&path);
+        let mut assets = EditorAssets::load(slice::from_ref(&wad), &wad, None);
         assets.set_map_wad(path.file_name().unwrap().to_str().unwrap());
         let index = assets
             .textures()

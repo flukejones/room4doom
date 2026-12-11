@@ -428,9 +428,12 @@ fn pack_sprite_atlas(
 
 #[cfg(test)]
 mod tests {
+    use std::slice;
+
+    use wad::WadData;
+
     use super::*;
     use crate::assets::EditorAssets;
-    use wad::WadData;
 
     #[test]
     #[expect(
@@ -440,7 +443,7 @@ mod tests {
     fn e1m1_flat_atlas_packs_distinct_flats() {
         let wad = WadData::new(&test_utils::doom1_wad_path());
         let map = editor_core::import_wad_map(&wad, "E1M1").expect("E1M1 imports");
-        let mut assets = EditorAssets::load(&[test_utils::doom1_wad_path()], &wad, None);
+        let mut assets = EditorAssets::load(slice::from_ref(&wad), &wad, None);
         assets.set_map_wad("doom1.wad");
         let names = collect_wall_names(&assets, &map);
         assets.ensure_composed(&names, &wad);
@@ -481,7 +484,7 @@ mod tests {
     fn e1m1_wall_atlas_packs_and_bounds() {
         let wad = WadData::new(&test_utils::doom1_wad_path());
         let map = editor_core::import_wad_map(&wad, "E1M1").expect("E1M1 imports");
-        let mut assets = EditorAssets::load(&[test_utils::doom1_wad_path()], &wad, None);
+        let mut assets = EditorAssets::load(slice::from_ref(&wad), &wad, None);
         assets.set_map_wad("doom1.wad");
         let names = collect_wall_names(&assets, &map);
         assets.ensure_composed(&names, &wad);
@@ -529,7 +532,7 @@ mod tests {
     fn scoped_remap_matches_full_remap() {
         let wad = WadData::new(&test_utils::doom1_wad_path());
         let mut map = editor_core::import_wad_map(&wad, "E1M1").expect("E1M1 imports");
-        let mut assets = EditorAssets::load(&[test_utils::doom1_wad_path()], &wad, None);
+        let mut assets = EditorAssets::load(slice::from_ref(&wad), &wad, None);
         assets.set_map_wad("doom1.wad");
         let sprites = ThingSpriteCache::default();
         let (_, mut scoped) = build(&assets, &map, &sprites);
@@ -557,7 +560,7 @@ mod tests {
     fn content_key_tracks_used_names_not_geometry() {
         let wad = WadData::new(&test_utils::doom1_wad_path());
         let mut map = editor_core::import_wad_map(&wad, "E1M1").expect("E1M1 imports");
-        let mut assets = EditorAssets::load(&[test_utils::doom1_wad_path()], &wad, None);
+        let mut assets = EditorAssets::load(slice::from_ref(&wad), &wad, None);
         assets.set_map_wad("doom1.wad");
         let sprites = ThingSpriteCache::default();
 

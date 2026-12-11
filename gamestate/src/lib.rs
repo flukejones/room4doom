@@ -892,7 +892,7 @@ impl Game {
         self.pending_action = GameAction::None;
 
         if let Some(demo) = self.wad_data.get_lump(&self.demo.name) {
-            self.demo.buffer = demo.data.clone().into_iter().peekable();
+            self.demo.buffer = Vec::from(&*demo.data).into_iter().peekable();
 
             if let Some(byte) = self.demo.buffer.next()
                 && byte != 109

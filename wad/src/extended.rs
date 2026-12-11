@@ -136,10 +136,7 @@ impl WadExtendedMap {
         // Prepend 4-byte dummy header so parse_uncompressed can start at offset 4
         let mut data = vec![0u8; 4];
         data.extend_from_slice(&decompressed);
-        let decompressed_lump = Lump {
-            name: lump.name.clone(),
-            data,
-        };
+        let decompressed_lump = Lump::new(lump.name.clone(), data);
         Self::parse_uncompressed(&decompressed_lump, etype)
     }
 

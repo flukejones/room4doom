@@ -139,7 +139,7 @@ pub fn resolve_patch_lump<'a>(
     {
         return Some(&patch.lump);
     }
-    wad.get_lump(name).map(|l| l.data.as_slice())
+    wad.get_lump(name).map(|l| &*l.data)
 }
 
 /// Decoded dims of a patch lump (imported before WAD).

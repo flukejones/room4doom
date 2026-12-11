@@ -597,27 +597,23 @@ fn export_inner(
         assignment.sectors.len(),
     );
 
-    let lump = |name: &str, data: Vec<u8>| Lump {
-        name: name.to_owned(),
-        data,
-    };
     let mut lumps = Vec::with_capacity(12);
-    lumps.push(lump(&map_name.to_ascii_uppercase(), Vec::new()));
-    lumps.push(lump("THINGS", encode_things(map)?));
-    lumps.push(lump("LINEDEFS", encode_linedefs(map, &flat, &remap)?));
-    lumps.push(lump(
+    lumps.push(Lump::new(map_name.to_ascii_uppercase(), Vec::new()));
+    lumps.push(Lump::new("THINGS", encode_things(map)?));
+    lumps.push(Lump::new("LINEDEFS", encode_linedefs(map, &flat, &remap)?));
+    lumps.push(Lump::new(
         "SIDEDEFS",
         encode_sidedefs(&flat, &assignment.side_sector)?,
     ));
-    lumps.push(lump("VERTEXES", node_lumps.vertexes));
-    lumps.push(lump("SEGS", node_lumps.segs));
-    lumps.push(lump("SSECTORS", node_lumps.ssectors));
-    lumps.push(lump("NODES", node_lumps.nodes));
-    lumps.push(lump("SECTORS", encode_sectors(&assignment.sectors)?));
-    lumps.push(lump("REJECT", node_lumps.reject));
-    lumps.push(lump("BLOCKMAP", node_lumps.blockmap));
+    lumps.push(Lump::new("VERTEXES", node_lumps.vertexes));
+    lumps.push(Lump::new("SEGS", node_lumps.segs));
+    lumps.push(Lump::new("SSECTORS", node_lumps.ssectors));
+    lumps.push(Lump::new("NODES", node_lumps.nodes));
+    lumps.push(Lump::new("SECTORS", encode_sectors(&assignment.sectors)?));
+    lumps.push(Lump::new("REJECT", node_lumps.reject));
+    lumps.push(Lump::new("BLOCKMAP", node_lumps.blockmap));
     if let Some(rbsp_lump) = node_lumps.rbsp {
-        lumps.push(lump("RBSP", rbsp_lump));
+        lumps.push(Lump::new("RBSP", rbsp_lump));
     }
     lumps.extend(extra_lumps);
 
