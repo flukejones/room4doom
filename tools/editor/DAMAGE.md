@@ -40,13 +40,15 @@ uniforms: no upload, one canvas pass.
   `Overlay`) runs `refresh_light_anim` (which re-reads the effect set when the
   scene damage reports it may have changed) and arms the light and camera-ease
   deadlines.
-- Scene damage (`render/sync.rs::apply_damage`) — matches on `Damage` and
+- Scene damage (`render/sync/mod.rs::apply_damage`) — matches on `Damage` and
   updates the scene and cached geometry. It takes the editor state,
   `MapRender`, `Session`, canvas colours and pixel ratio, and imports nothing
   from Iced.
-- The reconciler (`render/sync.rs::reconcile` → `plan_reconcile_with_links` +
-  `apply_reconcile`) — figures out *which elements* changed by diffing, so ops
-  never have to say.
+- The reconciler (`render/sync/mod.rs::reconcile` → `ReconcilePlan::new` in
+  `plan.rs` + `apply_reconcile` in `apply.rs`) — figures out *which elements*
+  changed by diffing, so ops never have to say. `lights.rs` owns the light
+  animation and brightness layer; `resources.rs` the atlases, thing sprites and
+  missing-resource list.
 - `MapScene` (`render/scene.rs`) — the CPU scene: paged surface, wire, line,
   normal, vertex, thing and sector layers, the overlay lists, atlases, grid
   style and a revision.
@@ -102,7 +104,7 @@ On `Edited`, `reconcile`:
    per-key equality scan. Undo/redo/paste/delete need no special path:
    snapshots preserve keys, so an undone delete diffs as the line reappearing
    at its old key.
-2. **Derives dirty sets** (`plan_reconcile_with_links`, pure, over the
+2. **Derives dirty sets** (`ReconcilePlan::new`, pure, over the
    last-synced map's vertex→line and sector→line incidence in `MapLinks`):
    - re-triangulate (`retri`): sectors whose XY outline changed — structural
      line changes (endpoints, sector assignment, add/remove), moved vertices
@@ -182,7 +184,7 @@ a `Span` (`offset`, `len`, `cap`) in one `PagedVec`.
 An in-place rewrite touches only the pages under its span, so only those pages
 take new revisions and re-upload; a relocation also grows the layer tail.
 
-## Scene helpers (`render/sync.rs`)
+## Scene helpers (`render/sync/mod.rs`)
 
 - `upload_edit_preview` (every non-`None` damage) — rebuild the edit-preview
   and transform-handle instances at the camera's `grid_z`.
@@ -227,5 +229,5 @@ take new revisions and re-upload; a relocation also grows the layer tail.
    call `render::sync` themselves.
 4. Do **not** try to describe what changed — the reconciler diffs it out. If a
    new op class dirties something the dirty-set derivation misses, extend
-   `plan_reconcile_with_links` (and the `plan_reconcile` tests), never add a
+   `ReconcilePlan::new` (and the tests in `render/sync/plan.rs`), never add a
    whole-map rebuild.

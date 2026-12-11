@@ -85,7 +85,7 @@ Three renderers consume the same BSP3D + pic-data. A fix usually belongs in the 
 - **A new per-frame GPU upload needs a dirty gate** unless the data genuinely changes every frame (sector light, animation translation, sky uniform do; positions/attrs don't).
 - **Movers mutate `vertices[].z` only; topology is stable.** A change that resizes/reorders BSP3D vertex/triangle arrays at runtime breaks the static index buffers — flag it.
 
-## Editor reconcile & dirty sets (`tools/editor/src/render/sync.rs`)
+## Editor reconcile & dirty sets (`tools/editor/src/render/sync/`)
 
 The reconciler diffs the map against `last_synced` and patches only derived dirty sets (`DAMAGE.md`). Its failure modes are omissions, not crashes — stale pixels that heal on the next unrelated edit and so evade tests.
 

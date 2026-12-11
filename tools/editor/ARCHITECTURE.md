@@ -8,14 +8,17 @@ tools/editor/src/
 ├── app/                  Shell, menus, appearance, project I/O and jobs
 ├── tabs/
 │   ├── wad_browser/      WAD tree, lump list and previews
-│   ├── map_editor/       Canvas, toolbar, status, inspectors and commands
+│   ├── map_editor/       Canvas, toolbar, status, inspectors and commands;
+│   │                     document.rs holds the per-map state
 │   └── texture_editor/   Textures, patches and asset undo/redo
 ├── dialogs/              Preferences, project settings, wall/sector edits,
-│                         animations, asset picker, remap, audit and BSP build
-├── components/           Shared native controls and text fields
-├── level_editor/         Tools, selection and editing operations
+│                         animations, asset picker, remap, audit and BSP build;
+│                         each open dialog is a `Form` (form.rs)
+├── level_editor/         Tools (tool.rs), selection (selection.rs) and
+│                         editing operations
 ├── undo.rs               Undo/redo stack
-├── render/               wgpu canvas, camera, picking and GPU caches
+├── render/               wgpu canvas, camera, picking and GPU caches;
+│                         sync/ reconciles damage, export.rs serves PNG export
 ├── assets/               WAD assets and working texture data
 └── gfx/                  Thumbnail and preview composition
 ```
