@@ -19,12 +19,13 @@ use ui_common::metrics::{
 use ui_common::widgets::{Button, Field, Section};
 
 use super::form::{Cx, Form, Reply};
-use super::{Control, DialogKind, Message as DialogMessage, NODES_FORMATS, PathField};
+use super::{Control, DialogKind, Message as DialogMessage, PathField};
 use crate::app::action::Action;
 use crate::app::preferences::{
     BspAnimPref, Look, PreviewMode, SectorGradient, ToolbarPositionPref,
 };
 use crate::app::session::Session;
+use crate::defaults::Choice;
 use crate::level_editor::state::Damage;
 
 const SETTINGS: widget::Id = widget::Id::new("dialog-prefs-settings");
@@ -43,25 +44,6 @@ const WALL_PREVIEW: [PrefsField; 4] = [
     PrefsField::PreviewMinHeight,
     PrefsField::PreviewMaxWidth,
     PrefsField::PreviewMaxHeight,
-];
-const BSP_ANIMS: [(BspAnimPref, &str); 3] = [
-    (BspAnimPref::Off, "Off"),
-    (BspAnimPref::Instant, "Instant"),
-    (BspAnimPref::Timed, "Timed"),
-];
-const TOOLBARS: [(ToolbarPositionPref, &str); 2] = [
-    (ToolbarPositionPref::Top, "Top"),
-    (ToolbarPositionPref::Left, "Left"),
-];
-const PREVIEWS: [(PreviewMode, &str); 3] = [
-    (PreviewMode::HoverDelayed, "Hover (delayed)"),
-    (PreviewMode::OnClick, "On click"),
-    (PreviewMode::PinnedCorner, "Pinned corner"),
-];
-const THEME_MODES: [(ThemeMode, &str); 3] = [
-    (ThemeMode::Auto, "Auto (system)"),
-    (ThemeMode::Light, "Light"),
-    (ThemeMode::Dark, "Dark"),
 ];
 const KEYS_WIDTH: f32 = 200.;
 const MOUSE: [(&str, &str); 9] = [
@@ -175,8 +157,8 @@ pub(crate) struct PreferencesDraft {
     pub(crate) toolbar_position: ToolbarPositionPref,
     pub(crate) preview_mode: PreviewMode,
     pub(crate) look: Look,
-    pub(crate) launch_choices: Rc<[(i32, String)]>,
-    pub(crate) grid_choices: Rc<[(i32, String)]>,
+    pub(crate) launch_choices: Rc<[Choice]>,
+    pub(crate) grid_choices: Rc<[Choice]>,
 }
 
 impl From<Message> for DialogMessage {
@@ -368,29 +350,68 @@ fn behaviour(draft: &PreferencesDraft) -> Element<'_, DialogMessage> {
         .id(PrefsField::HoverDelay.id())
         .padding(FIELD_PADDING)
         .on_input(|text| DialogMessage::from(Message::Text(PrefsField::HoverDelay, text)));
+    let launch = PickList::new(
+        draft
+            .launch_choices
+            .iter()
+            .find(|choice| choice.value == draft.launch_type),
+        &draft.launch_choices[..],
+        Choice::to_string,
+    )
+    .on_select(|choice: Choice| DialogMessage::from(Message::LaunchType(choice.value)))
+    .padding(CONTROL_PADDING)
+    .width(Length::Fill);
+    let grid = PickList::new(
+        draft
+            .grid_choices
+            .iter()
+            .find(|choice| choice.value == draft.grid),
+        &draft.grid_choices[..],
+        Choice::to_string,
+    )
+    .on_select(|choice: Choice| DialogMessage::from(Message::Grid(choice.value)))
+    .padding(CONTROL_PADDING)
+    .width(Length::Fill);
+    let nodes = PickList::new(
+        Some(draft.nodes_format),
+        NodesFormat::ALL,
+        NodesFormat::to_string,
+    )
+    .on_select(|format| DialogMessage::from(Message::Nodes(format)))
+    .padding(CONTROL_PADDING)
+    .width(Length::Fill);
+    let bsp_anim = PickList::new(
+        Some(draft.bsp_anim),
+        BspAnimPref::ALL,
+        BspAnimPref::to_string,
+    )
+    .on_select(|anim| DialogMessage::from(Message::BspAnim(anim)))
+    .padding(CONTROL_PADDING)
+    .width(Length::Fill);
+    let toolbar = PickList::new(
+        Some(draft.toolbar_position),
+        ToolbarPositionPref::ALL,
+        ToolbarPositionPref::to_string,
+    )
+    .on_select(|position| DialogMessage::from(Message::Toolbar(position)))
+    .padding(CONTROL_PADDING)
+    .width(Length::Fill);
+    let preview = PickList::new(
+        Some(draft.preview_mode),
+        PreviewMode::ALL,
+        PreviewMode::to_string,
+    )
+    .on_select(|mode| DialogMessage::from(Message::Preview(mode)))
+    .padding(CONTROL_PADDING)
+    .width(Length::Fill);
     Column::with_children(paths.into_iter().chain([
-        listed(
-            "Launch type",
-            &draft.launch_choices,
-            &draft.launch_type,
-            Message::LaunchType,
-        ),
-        listed("Grid", &draft.grid_choices, &draft.grid, Message::Grid),
-        choice("Nodes", NODES_FORMATS, draft.nodes_format, Message::Nodes),
-        choice(
-            "Build animation",
-            BSP_ANIMS,
-            draft.bsp_anim,
-            Message::BspAnim,
-        ),
+        Field::new("Launch type", launch.boxed()).boxed(),
+        Field::new("Grid", grid.boxed()).boxed(),
+        Field::new("Nodes", nodes.boxed()).boxed(),
+        Field::new("Build animation", bsp_anim.boxed()).boxed(),
         Field::new("Animate lights", light_anim.boxed()).boxed(),
-        choice(
-            "Toolbar",
-            TOOLBARS,
-            draft.toolbar_position,
-            Message::Toolbar,
-        ),
-        choice("Preview", PREVIEWS, draft.preview_mode, Message::Preview),
+        Field::new("Toolbar", toolbar.boxed()).boxed(),
+        Field::new("Preview", preview.boxed()).boxed(),
         Field::new(PrefsField::HoverDelay.label(), hover_delay.boxed()).boxed(),
     ]))
     .spacing(GAP)
@@ -399,79 +420,44 @@ fn behaviour(draft: &PreferencesDraft) -> Element<'_, DialogMessage> {
 
 fn appearance(draft: &PreferencesDraft) -> Vec<Element<'_, DialogMessage>> {
     let look = &draft.look;
-    let modes = THEME_MODES.map(|(mode, name)| {
-        radio(name, mode, Some(look.theme_mode), |mode| {
+    let modes = ThemeMode::ALL.map(|mode| {
+        radio(mode.to_string(), mode, Some(look.theme_mode), |mode| {
             DialogMessage::from(Message::ThemeMode(mode))
         })
         .size(CHECKBOX_SIZE)
         .spacing(CHECKBOX_SPACING)
         .boxed()
     });
-    vec![
-        Field::new("Theme mode", Row::with_children(modes).spacing(GAP).boxed()).boxed(),
-        theme_choice("Light theme", &look.light_theme, false, Message::LightTheme),
-        theme_choice("Dark theme", &look.dark_theme, true, Message::DarkTheme),
-        choice(
-            "Sector colours",
-            SectorGradient::ALL.map(|gradient| (gradient, gradient.label())),
-            look.sector_gradient,
-            Message::Gradient,
-        ),
-    ]
-}
-
-fn choice<T, const N: usize>(
-    name: &'static str,
-    options: [(T, &'static str); N],
-    selected: T,
-    on_select: fn(T) -> Message,
-) -> Element<'static, DialogMessage>
-where
-    T: Copy + PartialEq + 'static,
-{
-    let current = options
-        .iter()
-        .find(|(value, _)| *value == selected)
-        .copied();
-    let list = PickList::new(current, options, |(_, shown): &(T, &str)| {
-        (*shown).to_owned()
-    })
-    .on_select(move |(value, _)| DialogMessage::from(on_select(value)))
+    let light = PickList::new(
+        Some(named(&look.light_theme, false)),
+        themes(false),
+        Theme::to_string,
+    )
+    .on_select(|theme| DialogMessage::from(Message::LightTheme(theme)))
     .padding(CONTROL_PADDING)
     .width(Length::Fill);
-    Field::new(name, list.boxed()).boxed()
-}
-
-/// A pick list over loaded `options`, labelled by their second part.
-fn listed<'a, V>(
-    name: &'static str,
-    options: &'a [(V, String)],
-    selected: &V,
-    on_select: fn(V) -> Message,
-) -> Element<'a, DialogMessage>
-where
-    V: Clone + PartialEq + 'a,
-{
-    let current = options.iter().find(|(value, _)| value == selected);
-    let list = PickList::new(current, options, |(_, shown): &(V, String)| shown.clone())
-        .on_select(move |(value, _)| DialogMessage::from(on_select(value)))
-        .padding(CONTROL_PADDING)
-        .width(Length::Fill);
-    Field::new(name, list.boxed()).boxed()
-}
-
-/// Iced's built-in themes of one darkness; an unknown saved name shows as Iced's Light or Dark.
-fn theme_choice(
-    name: &'static str,
-    selected: &str,
-    dark: bool,
-    on_select: fn(Theme) -> Message,
-) -> Element<'static, DialogMessage> {
-    let list = PickList::new(Some(named(selected, dark)), themes(dark), Theme::to_string)
-        .on_select(move |theme| DialogMessage::from(on_select(theme)))
-        .padding(CONTROL_PADDING)
-        .width(Length::Fill);
-    Field::new(name, list.boxed()).boxed()
+    let dark = PickList::new(
+        Some(named(&look.dark_theme, true)),
+        themes(true),
+        Theme::to_string,
+    )
+    .on_select(|theme| DialogMessage::from(Message::DarkTheme(theme)))
+    .padding(CONTROL_PADDING)
+    .width(Length::Fill);
+    let gradient = PickList::new(
+        Some(look.sector_gradient),
+        SectorGradient::ALL,
+        SectorGradient::to_string,
+    )
+    .on_select(|gradient| DialogMessage::from(Message::Gradient(gradient)))
+    .padding(CONTROL_PADDING)
+    .width(Length::Fill);
+    vec![
+        Field::new("Theme mode", Row::with_children(modes).spacing(GAP).boxed()).boxed(),
+        Field::new("Light theme", light.boxed()).boxed(),
+        Field::new("Dark theme", dark.boxed()).boxed(),
+        Field::new("Sector colours", gradient.boxed()).boxed(),
+    ]
 }
 
 fn controls() -> Element<'static, DialogMessage> {

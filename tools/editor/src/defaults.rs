@@ -1,6 +1,7 @@
 //! Built-in thing types used when no project `things.dsp` is loaded.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -16,6 +17,19 @@ pub struct ThingType {
     pub sprite: &'static str,
     /// Doom II only; hidden when editing a Doom 1 IWAD.
     pub doom2_only: bool,
+}
+
+/// A numbered pick-list entry, shown by its label.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Choice {
+    pub(crate) value: i32,
+    pub(crate) label: String,
+}
+
+impl fmt::Display for Choice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.label)
+    }
 }
 
 const fn t(name: &'static str, kind: i32, color: [u8; 4], sprite: &'static str) -> ThingType {
@@ -183,7 +197,7 @@ pub fn thing_palette(doom2: bool, sprite_present: impl Fn(&str) -> bool) -> Vec<
 
 pub const LAUNCH_THING_KINDS: &[i32] = &[1, 2, 3, 4, 11];
 
-pub(crate) fn launch_type_choices(selected: i32) -> Rc<[(i32, String)]> {
+pub(crate) fn launch_type_choices(selected: i32) -> Rc<[Choice]> {
     LAUNCH_THING_KINDS
         .iter()
         .copied()
@@ -195,7 +209,10 @@ pub(crate) fn launch_type_choices(selected: i32) -> Rc<[(i32, String)]> {
             } else {
                 name.into()
             };
-            (kind, label)
+            Choice {
+                value: kind,
+                label,
+            }
         })
         .collect()
 }

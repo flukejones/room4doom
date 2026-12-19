@@ -5,7 +5,7 @@ use ui_common::draft::Draft;
 use super::{Message, PreferencesDraft, PreferencesTab, PrefsField, PrefsTexts};
 use crate::app::preferences::SectorGradient;
 use crate::app::session::Session;
-use crate::defaults::launch_type_choices;
+use crate::defaults::{Choice, launch_type_choices};
 use crate::level_editor::LevelEditorState;
 use crate::level_editor::state::Damage;
 
@@ -36,7 +36,10 @@ pub(crate) fn open(session: &Session) -> PreferencesDraft {
         grid_choices: GRIDS
             .into_iter()
             .chain((!GRIDS.contains(&prefs.grid)).then_some(prefs.grid))
-            .map(|grid| (grid, grid.to_string()))
+            .map(|grid| Choice {
+                value: grid,
+                label: grid.to_string(),
+            })
             .collect(),
     }
 }

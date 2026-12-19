@@ -1,6 +1,7 @@
 //! Editing values shared by map operations, picking and rendering.
 
 use std::collections::HashSet;
+use std::fmt;
 
 use editor_core::{EditorMap, LineKey, Sector, ThingFlags, ThingKey, VertKey};
 
@@ -71,6 +72,8 @@ pub enum Overlay {
 }
 
 impl SkillFilter {
+    pub const ALL: [Self; 4] = [Self::All, Self::Easy, Self::Normal, Self::Hard];
+
     pub fn allows(self, options: ThingFlags) -> bool {
         let bit = match self {
             Self::All => return true,
@@ -79,6 +82,31 @@ impl SkillFilter {
             Self::Hard => ThingFlags::HARD,
         };
         options.contains(bit)
+    }
+}
+
+impl fmt::Display for SkillFilter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::All => "All skills",
+            Self::Easy => "Easy",
+            Self::Normal => "Normal",
+            Self::Hard => "Hard",
+        })
+    }
+}
+
+impl SectorFill {
+    pub const ALL: [Self; 3] = [Self::None, Self::Colour, Self::Texture];
+}
+
+impl fmt::Display for SectorFill {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::None => "None",
+            Self::Colour => "Colour",
+            Self::Texture => "Texture",
+        })
     }
 }
 

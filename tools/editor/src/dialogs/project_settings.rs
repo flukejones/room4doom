@@ -13,10 +13,10 @@ use ui_common::metrics::{CONTROL_PADDING, FIELD_PADDING, GAP, SCROLLBAR_SPACING}
 use ui_common::widgets::{Button, Field};
 
 use super::form::{Cx, Form, Reply};
-use super::{Control, DialogKind, Message as DialogMessage, NODES_FORMATS, PathField};
+use super::{Control, DialogKind, Message as DialogMessage, PathField};
 use crate::app::action::Action;
 use crate::app::session::Session;
-use crate::defaults::launch_type_choices;
+use crate::defaults::{Choice, launch_type_choices};
 use crate::level_editor::state::Damage;
 
 const IWAD: widget::Id = widget::Id::new("dialog-project-iwad");
@@ -34,7 +34,7 @@ pub(crate) struct ProjectSettingsDraft {
     pub(crate) iwad_path: Draft,
     pub(crate) nodes_format: NodesFormat,
     pub(crate) launch_type: i32,
-    pub(crate) launch_choices: Rc<[(i32, String)]>,
+    pub(crate) launch_choices: Rc<[Choice]>,
     pub(crate) last_map: String,
 }
 
@@ -153,23 +153,22 @@ fn view(draft: &ProjectSettingsDraft) -> Element<'_, DialogMessage> {
         .spacing(GAP)
         .align_y(Vertical::Center);
     let nodes = PickList::new(
-        NODES_FORMATS
-            .iter()
-            .find(|(format, _)| *format == draft.nodes_format)
-            .copied(),
-        NODES_FORMATS,
-        |(_, name): &(NodesFormat, &str)| (*name).to_owned(),
+        Some(draft.nodes_format),
+        NodesFormat::ALL,
+        NodesFormat::to_string,
     )
-    .on_select(|(format, _)| DialogMessage::from(Message::Nodes(format)))
+    .on_select(|format| DialogMessage::from(Message::Nodes(format)))
     .padding(CONTROL_PADDING)
     .width(Length::Fill);
     let choices = &draft.launch_choices[..];
     let launch = PickList::new(
-        choices.iter().find(|(kind, _)| *kind == draft.launch_type),
+        choices
+            .iter()
+            .find(|choice| choice.value == draft.launch_type),
         choices,
-        |(_, name): &(i32, String)| name.clone(),
+        Choice::to_string,
     )
-    .on_select(|(kind, _)| DialogMessage::from(Message::LaunchType(kind)))
+    .on_select(|choice: Choice| DialogMessage::from(Message::LaunchType(choice.value)))
     .padding(CONTROL_PADDING)
     .width(Length::Fill);
     Column::with_children([

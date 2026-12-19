@@ -73,6 +73,11 @@ impl Drafts {
             .map_or("", Draft::text)
     }
 
+    /// The shown text of `owner`'s `key` field, when it is a whole number.
+    pub(crate) fn number(&self, owner: &Owner, key: FieldKey) -> Option<i32> {
+        self.text(owner, key).trim().parse().ok()
+    }
+
     /// Replace the shown `key` text as one undoable step.
     pub(crate) fn edit(&mut self, editor: &LevelEditorState, key: FieldKey, text: String) {
         self.sync(editor);

@@ -1,6 +1,7 @@
 //! Bulk remapping of texture/flat/thing/special values across the map.
 
 use std::collections::HashSet;
+use std::fmt;
 
 use editor_core::{EditorMap, LineDef, Name8, SpecialDef};
 
@@ -20,6 +21,28 @@ pub enum RemapKind {
 pub struct RemapPair {
     pub from: String,
     pub to: String,
+}
+
+impl RemapKind {
+    pub const ALL: [Self; 5] = [
+        Self::Thing,
+        Self::Texture,
+        Self::Flat,
+        Self::LineSpecial,
+        Self::SectorSpecial,
+    ];
+}
+
+impl fmt::Display for RemapKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Thing => "Things",
+            Self::Texture => "Textures",
+            Self::Flat => "Flats",
+            Self::LineSpecial => "Line specials",
+            Self::SectorSpecial => "Sector specials",
+        })
+    }
 }
 
 /// Apply all pairs of `kind`; returns the count of changed fields.

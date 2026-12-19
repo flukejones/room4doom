@@ -17,7 +17,6 @@ mod wall;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-use editor_core::NodesFormat;
 use iced::widget::{self, Column, Container, Row, Text, Widget as _, space};
 use iced::{Length, Pixels, Point, Size, Task, window};
 use rfd::AsyncFileDialog;
@@ -51,11 +50,6 @@ use wall::WallDraft;
 
 /// WAD sidedef offsets and sector heights are 16-bit.
 const MAP_VALUES: RangeInclusive<i32> = -32768..=32767;
-const NODES_FORMATS: [(NodesFormat, &str); 3] = [
-    (NodesFormat::Room4Doom, "Room4Doom"),
-    (NodesFormat::Classic, "Classic"),
-    (NodesFormat::Both, "Both"),
-];
 /// Line height of a dialog's title.
 const TITLE_HEIGHT: f32 = 24.;
 /// Height `Dialogs::view` adds above the content of a dialog without Apply.

@@ -1,5 +1,7 @@
 //! Theme choice over Iced's built-in themes, window backgrounds over glass, and canvas colours drawn from a theme.
 
+use std::fmt;
+
 use iced::futures::{Stream, StreamExt as _};
 use iced::theme::{self, Base as _, Mode};
 use iced::widget::container;
@@ -34,12 +36,24 @@ pub struct CanvasColors {
 }
 
 impl ThemeMode {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Light, Self::Dark];
+
     pub fn is_dark(self, system_dark: bool) -> bool {
         match self {
             Self::Auto => system_dark,
             Self::Light => false,
             Self::Dark => true,
         }
+    }
+}
+
+impl fmt::Display for ThemeMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Auto => "Auto (system)",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        })
     }
 }
 

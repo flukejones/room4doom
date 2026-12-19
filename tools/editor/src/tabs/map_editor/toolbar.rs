@@ -15,29 +15,12 @@ use crate::app::preferences::ToolbarPositionPref;
 use crate::app::session::Session;
 use crate::dialogs::DialogRequest;
 use crate::level_editor::state::SectorFill;
-use crate::level_editor::tool::{DrawShape, SelectMode, Tool};
+use crate::level_editor::tool::{DrawShape, Tool};
 use crate::render::camera3d::Projection;
 
 pub(super) const POLYGON_FIELD: widget::Id = widget::Id::new("map-polygon-sides");
 const VERTICAL_WIDTH: f32 = 176.;
-const SELECT_TOOLS: &[(&str, Tool)] = &[
-    ("Select", Tool::Select(SelectMode::All)),
-    ("Select Vertex", Tool::Select(SelectMode::Vertex)),
-    ("Select Line", Tool::Select(SelectMode::Line)),
-    ("Select Thing", Tool::Select(SelectMode::Thing)),
-    ("Select Sector", Tool::Select(SelectMode::Sector)),
-];
-const DRAW_TOOLS: &[(&str, Tool)] = &[
-    ("Line", Tool::Draw(DrawShape::Line)),
-    ("Rectangle", Tool::Draw(DrawShape::Rect)),
-    ("Triangle", Tool::Draw(DrawShape::Triangle)),
-    ("Polygon", Tool::Draw(DrawShape::Ngon)),
-];
-const PLACE_TOOLS: [(&str, Tool, Icon); 2] = [
-    ("Thing", Tool::Thing, Icon::Plus),
-    ("Sector", Tool::Sector, Icon::Box),
-];
-const FILLS: &[SectorFill] = &[SectorFill::None, SectorFill::Colour, SectorFill::Texture];
+const PLACE_TOOLS: [(Tool, Icon); 2] = [(Tool::Thing, Icon::Plus), (Tool::Sector, Icon::Box)];
 
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
@@ -90,32 +73,16 @@ fn active_group(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
 }
 
 /// The tools of `group`, showing the active tool when it is one of them, else `last`; bordered while it holds the active tool.
-fn tool_group(
-    group: &'static [(&'static str, Tool)],
-    last: Tool,
-    current: Tool,
-) -> Element<'static, MapMessage> {
-    let active = group.iter().any(|&(_, kind)| kind == current);
+fn tool_group(group: &'static [Tool], last: Tool, current: Tool) -> Element<'static, MapMessage> {
+    let active = group.contains(&current);
     let shown = if active { current } else { last };
-    let list = PickList::new(
-        group.iter().find(|&&(_, kind)| kind == shown),
-        group,
-        |&(name, _): &(&str, Tool)| name.to_owned(),
-    )
-    .on_select(|(_, kind)| MapMessage::Command(MapCommand::ToolChanged(kind)))
-    .padding(CONTROL_PADDING);
+    let list = PickList::new(Some(shown), group, Tool::to_string)
+        .on_select(|kind| MapMessage::Command(MapCommand::ToolChanged(kind)))
+        .padding(CONTROL_PADDING);
     if active {
         list.style(active_group).boxed()
     } else {
         list.boxed()
-    }
-}
-
-fn fill_label(fill: SectorFill) -> &'static str {
-    match fill {
-        SectorFill::None => "None",
-        SectorFill::Colour => "Colour",
-        SectorFill::Texture => "Texture",
     }
 }
 
@@ -139,7 +106,7 @@ pub(super) fn view<'a>(tab: &'a MapTab, session: &Session) -> Element<'a, MapMes
     let current = tab.editor.tool;
     let mut edit = vec![
         Text::new("Edit").style(text::secondary).boxed(),
-        tool_group(DRAW_TOOLS, Tool::Draw(tab.last_shape), current),
+        tool_group(&Tool::DRAW, Tool::Draw(tab.last_shape), current),
     ];
     if current == Tool::Draw(DrawShape::Ngon) {
         edit.push(number_field(
@@ -150,15 +117,17 @@ pub(super) fn view<'a>(tab: &'a MapTab, session: &Session) -> Element<'a, MapMes
             MapMessage::Toolbar(Message::PolygonSubmit),
         ));
     }
-    edit.extend(PLACE_TOOLS.iter().map(|&(name, kind, glyph)| {
-        Button::tool(name, kind == current)
+    edit.extend(PLACE_TOOLS.map(|(kind, glyph)| {
+        Button::tool(kind.to_string(), kind == current)
             .icon(glyph)
             .on_press(MapMessage::Command(MapCommand::ToolChanged(kind)))
             .boxed()
     }));
-    let fill = PickList::new(Some(tab.editor.sector_fill), FILLS, |fill: &SectorFill| {
-        fill_label(*fill).to_owned()
-    })
+    let fill = PickList::new(
+        Some(tab.editor.sector_fill),
+        SectorFill::ALL,
+        SectorFill::to_string,
+    )
     .on_select(|fill| MapMessage::Command(MapCommand::FillChanged(fill)))
     .padding(CONTROL_PADDING);
     let render = strip(
@@ -167,9 +136,9 @@ pub(super) fn view<'a>(tab: &'a MapTab, session: &Session) -> Element<'a, MapMes
     );
     let perspective = tab.editor.camera.projection() == Projection::Perspective;
     let items = vec![
-        tool_group(SELECT_TOOLS, Tool::Select(tab.last_select), current),
+        tool_group(&Tool::SELECT, Tool::Select(tab.last_select), current),
         Panel::group(strip(edit, vertical)).boxed(),
-        Button::tool("Test Map", current == Tool::Launch)
+        Button::tool(Tool::Launch.to_string(), current == Tool::Launch)
             .icon(Icon::PlayFilled)
             .on_press(MapMessage::Command(MapCommand::ToolChanged(Tool::Launch)))
             .boxed(),

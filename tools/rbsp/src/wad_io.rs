@@ -92,6 +92,8 @@ pub enum NodesFormat {
 }
 
 impl NodesFormat {
+    pub const ALL: [Self; 3] = [Self::Room4Doom, Self::Classic, Self::Both];
+
     /// Canonical lowercase token used in config files and on the CLI.
     pub fn as_str(self) -> &'static str {
         match self {
@@ -104,7 +106,11 @@ impl NodesFormat {
 
 impl fmt::Display for NodesFormat {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+        f.write_str(match self {
+            Self::Room4Doom => "Room4Doom",
+            Self::Classic => "Classic",
+            Self::Both => "Both",
+        })
     }
 }
 

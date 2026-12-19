@@ -16,14 +16,6 @@ use crate::app::session::Session;
 use crate::level_editor::LevelEditorState;
 use crate::level_editor::remap::RemapKind;
 
-const KINDS: [(RemapKind, &str); 5] = [
-    (RemapKind::Thing, "Things"),
-    (RemapKind::Texture, "Textures"),
-    (RemapKind::Flat, "Flats"),
-    (RemapKind::LineSpecial, "Line specials"),
-    (RemapKind::SectorSpecial, "Sector specials"),
-];
-
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
     Kind(RemapKind),
@@ -109,13 +101,10 @@ fn row_id(index: usize) -> widget::Id {
 }
 
 fn view(remap: &RemapDraft) -> Element<'_, DialogMessage> {
-    let selected = KINDS.iter().find(|(kind, _)| *kind == remap.kind).copied();
-    let kind = PickList::new(selected, KINDS, |(_, name): &(RemapKind, &str)| {
-        (*name).to_owned()
-    })
-    .on_select(|(kind, _)| DialogMessage::from(Message::Kind(kind)))
-    .padding(CONTROL_PADDING)
-    .width(Length::Fill);
+    let kind = PickList::new(Some(remap.kind), RemapKind::ALL, RemapKind::to_string)
+        .on_select(|kind| DialogMessage::from(Message::Kind(kind)))
+        .padding(CONTROL_PADDING)
+        .width(Length::Fill);
     let mut rows = Vec::with_capacity(remap.rows.len() + 3);
     rows.push(Field::new("Kind", kind.boxed()).boxed());
     rows.extend(remap.rows.iter().enumerate().map(|(index, row)| {

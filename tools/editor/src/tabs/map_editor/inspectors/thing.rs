@@ -8,7 +8,8 @@ use ui_common::metrics::{CHECKBOX_SIZE, CHECKBOX_SPACING, CONTROL_PADDING, FIELD
 use ui_common::widgets::{Field, Section};
 
 use super::actions::{fold_common, things};
-use super::{Choice, FieldKey, Message, Owner};
+use super::{FieldKey, Message, Owner};
+use crate::defaults::Choice;
 use crate::tabs::map_editor::MapTab;
 
 const OPTIONS: [(&str, ThingFlags); 5] = [
@@ -32,7 +33,7 @@ pub(super) fn view(tab: &MapTab) -> Option<Element<'_, Message>> {
     };
     let types = tab.models.thing_types.as_slice();
     let selected = kind.and_then(|kind| types.iter().find(|choice| choice.value == kind));
-    let picker = PickList::new(selected, types, |choice: &Choice| choice.label.clone())
+    let picker = PickList::new(selected, types, Choice::to_string)
         .on_select(|choice: Choice| Message::ThingType(choice.value))
         .padding(CONTROL_PADDING)
         .width(Length::Fill);

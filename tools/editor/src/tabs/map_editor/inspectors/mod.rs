@@ -21,6 +21,7 @@ use super::overlays::TrimField;
 use super::toolbar::POLYGON_FIELD;
 use crate::app::action::Action;
 use crate::app::session::Session;
+use crate::defaults::Choice;
 use crate::dialogs::asset_picker::actions::TexBrowseTarget;
 use crate::level_editor::state::Damage;
 pub(crate) use drafts::Drafts;
@@ -101,12 +102,6 @@ pub(crate) enum Owner {
     Template,
     Sector(SectorKey),
     Brush,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Choice {
-    pub(crate) value: i32,
-    pub(crate) label: String,
 }
 
 /// Preset and thing-type choices from the open project's definitions.

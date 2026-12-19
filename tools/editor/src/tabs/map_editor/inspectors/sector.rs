@@ -9,7 +9,8 @@ use ui_common::metrics::{CONTROL_PADDING, FIELD_PADDING};
 use ui_common::widgets::{Button, Field, Section};
 
 use super::actions::sector;
-use super::{Choice, FieldKey, Message, SectorField};
+use super::{FieldKey, Message, SectorField};
+use crate::defaults::Choice;
 use crate::dialogs::asset_picker::actions::TexBrowseTarget;
 use crate::level_editor::state::FlatSlot;
 use crate::tabs::map_editor::{INLINE_SPACING, MapTab};
@@ -49,12 +50,9 @@ pub(super) fn view(tab: &MapTab) -> Option<Element<'_, Message>> {
     let special = tab
         .document
         .drafts
-        .text(&owner, FieldKey::Sector(SectorField::Special))
-        .trim()
-        .parse::<i32>()
-        .ok();
+        .number(&owner, FieldKey::Sector(SectorField::Special));
     let selected = special.and_then(|value| specials.iter().find(|c| c.value == value));
-    let preset = PickList::new(selected, specials, |choice: &Choice| choice.label.clone())
+    let preset = PickList::new(selected, specials, Choice::to_string)
         .on_select(|choice: Choice| Message::SectorPreset(choice.value))
         .padding(CONTROL_PADDING)
         .width(Length::Fill);

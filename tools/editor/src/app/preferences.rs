@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
+use std::{fmt, fs, io};
 
 use iced::Theme;
 use rbsp::wad_io::NodesFormat;
@@ -71,6 +71,64 @@ pub enum SectorGradient {
     Sinebow,
 }
 
+impl BspAnimPref {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Instant, Self::Timed];
+}
+
+impl fmt::Display for BspAnimPref {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Off => "Off",
+            Self::Instant => "Instant",
+            Self::Timed => "Timed",
+        })
+    }
+}
+
+impl ToolbarPositionPref {
+    pub const ALL: [Self; 2] = [Self::Top, Self::Left];
+}
+
+impl fmt::Display for ToolbarPositionPref {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Top => "Top",
+            Self::Left => "Left",
+        })
+    }
+}
+
+impl PreviewMode {
+    pub const ALL: [Self; 3] = [Self::HoverDelayed, Self::OnClick, Self::PinnedCorner];
+}
+
+impl fmt::Display for PreviewMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::HoverDelayed => "Hover (delayed)",
+            Self::OnClick => "On click",
+            Self::PinnedCorner => "Pinned corner",
+        })
+    }
+}
+
+impl fmt::Display for SectorGradient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Plasma => "Plasma",
+            Self::Viridis => "Viridis",
+            Self::Inferno => "Inferno",
+            Self::Magma => "Magma",
+            Self::Turbo => "Turbo",
+            Self::Cividis => "Cividis",
+            Self::Cool => "Cool",
+            Self::Warm => "Warm",
+            Self::Rainbow => "Rainbow",
+            Self::Sinebow => "Sinebow",
+        })
+    }
+}
+
 impl SectorGradient {
     pub const ALL: [Self; 10] = [
         Self::Plasma,
@@ -84,21 +142,6 @@ impl SectorGradient {
         Self::Rainbow,
         Self::Sinebow,
     ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Plasma => "Plasma",
-            Self::Viridis => "Viridis",
-            Self::Inferno => "Inferno",
-            Self::Magma => "Magma",
-            Self::Turbo => "Turbo",
-            Self::Cividis => "Cividis",
-            Self::Cool => "Cool",
-            Self::Warm => "Warm",
-            Self::Rainbow => "Rainbow",
-            Self::Sinebow => "Sinebow",
-        }
-    }
 
     pub fn gradient(self) -> colorous::Gradient {
         match self {

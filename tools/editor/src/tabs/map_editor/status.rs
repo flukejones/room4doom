@@ -21,21 +21,6 @@ const ZOOM_LEVELS: [(&str, f32); 7] = [
     ("400%", 4.),
     ("800%", 8.),
 ];
-const SKILLS: &[SkillFilter] = &[
-    SkillFilter::All,
-    SkillFilter::Easy,
-    SkillFilter::Normal,
-    SkillFilter::Hard,
-];
-
-fn skill_label(filter: SkillFilter) -> &'static str {
-    match filter {
-        SkillFilter::All => "All skills",
-        SkillFilter::Easy => "Easy",
-        SkillFilter::Normal => "Normal",
-        SkillFilter::Hard => "Hard",
-    }
-}
 
 pub(super) fn view(tab: &MapTab) -> Element<'_, Message> {
     let editor = &tab.editor;
@@ -69,9 +54,11 @@ pub(super) fn view(tab: &MapTab) -> Element<'_, Message> {
     ])
     .spacing(GAP)
     .align_y(Vertical::Center);
-    let skills = PickList::new(Some(editor.skill_filter), SKILLS, |filter: &SkillFilter| {
-        skill_label(*filter).to_owned()
-    })
+    let skills = PickList::new(
+        Some(editor.skill_filter),
+        SkillFilter::ALL,
+        SkillFilter::to_string,
+    )
     .on_select(|filter| Message::Command(MapCommand::ThingsSelected(filter)))
     .padding(CONTROL_PADDING);
     let brush = Button::new(format!(

@@ -9,7 +9,8 @@ use ui_common::metrics::{CHECKBOX_SIZE, CHECKBOX_SPACING, CONTROL_PADDING, FIELD
 use ui_common::widgets::{Button, Field, Section};
 
 use super::actions::{common_flag, lines};
-use super::{Choice, FieldKey, Message, Owner, SideField};
+use super::{FieldKey, Message, Owner, SideField};
+use crate::defaults::Choice;
 use crate::dialogs::asset_picker::actions::TexBrowseTarget;
 use crate::level_editor::state::TexSlot;
 use crate::tabs::map_editor::{INLINE_SPACING, MapTab};
@@ -55,15 +56,9 @@ pub(super) fn view(tab: &MapTab) -> Option<Element<'_, Message>> {
     .wrap()
     .vertical_spacing(INLINE_SPACING);
     let specials = tab.models.line_specials.as_slice();
-    let special = tab
-        .document
-        .drafts
-        .text(&owner, FieldKey::LineSpecial)
-        .trim()
-        .parse::<i32>()
-        .ok();
+    let special = tab.document.drafts.number(&owner, FieldKey::LineSpecial);
     let selected = special.and_then(|value| specials.iter().find(|c| c.value == value));
-    let preset = PickList::new(selected, specials, |choice: &Choice| choice.label.clone())
+    let preset = PickList::new(selected, specials, Choice::to_string)
         .on_select(|choice: Choice| Message::LinePreset(choice.value))
         .padding(CONTROL_PADDING)
         .width(Length::Fill);
