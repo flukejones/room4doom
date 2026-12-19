@@ -60,13 +60,19 @@ pub(super) struct LumpRow {
 
 impl WadTab {
     pub(super) fn filter_lumps(&mut self) {
+        let filter = self.filter.as_bytes();
         self.visible_lumps = self
             .lumps
             .iter()
             .enumerate()
             .filter_map(|(index, row)| {
                 (self.kind.is_none_or(|kind| kind == row.kind)
-                    && row.name.to_uppercase().contains(&self.filter))
+                    && (filter.is_empty()
+                        || row
+                            .name
+                            .as_bytes()
+                            .windows(filter.len())
+                            .any(|window| window.eq_ignore_ascii_case(filter))))
                 .then_some(index)
             })
             .collect();

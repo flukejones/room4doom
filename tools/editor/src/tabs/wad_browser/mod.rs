@@ -226,7 +226,7 @@ impl WadTab {
                 }
                 self.select_node(index);
             }
-            Message::Toggle(index) => self.toggle(index, session),
+            Message::Toggle(index) => self.toggle(index),
             Message::Lump(index) => {
                 self.lumps_focused = true;
                 if self.double_click(List::Lumps, index) {
@@ -249,7 +249,7 @@ impl WadTab {
                 session.prefs.browser_lump_w = clamped(width, &LUMP_WIDTHS);
             }
             Message::Resized => session.save_prefs(),
-            Message::Key(nav) => return self.key(nav, session),
+            Message::Key(nav) => return self.key(nav),
             Message::LoadPwad => return Action::Command(AppCommand::AddPwad),
             Message::EditMap => return self.open_map(),
         }
@@ -273,7 +273,7 @@ impl WadTab {
         pressed.kind() != click::Kind::Single
     }
 
-    fn key(&mut self, nav: Nav, session: &Session) -> Action {
+    fn key(&mut self, nav: Nav) -> Action {
         if self.lumps_focused {
             return self.lump_key(nav);
         }
@@ -289,7 +289,7 @@ impl WadTab {
                 };
                 let node = &self.nodes[index];
                 if node.expandable && node.expanded == (nav == Nav::Left) {
-                    self.toggle(index, session);
+                    self.toggle(index);
                 } else if nav == Nav::Right && self.selected_wad.is_some() {
                     self.lumps_focused = true;
                 }

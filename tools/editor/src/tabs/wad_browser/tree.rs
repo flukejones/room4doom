@@ -69,15 +69,43 @@ impl WadTab {
             selected.and_then(|key| self.nodes.iter().position(|node| node.key == key));
     }
 
-    pub(super) fn toggle(&mut self, index: usize, session: &Session) {
-        let Some(node) = self.nodes.get(index).filter(|node| node.expandable) else {
+    pub(super) fn toggle(&mut self, index: usize) {
+        let Some(node) = self.nodes.get_mut(index) else {
             return;
         };
-        let key = node.key.clone();
-        if !self.expanded.remove(&key) {
-            self.expanded.insert(key);
+        let NodeKey::Dir(dir) = &node.key else {
+            return;
+        };
+        let depth = node.depth;
+        let below = index + 1;
+        if node.expanded {
+            node.expanded = false;
+            self.expanded.remove(&node.key);
+            let end = self.nodes[below..]
+                .iter()
+                .position(|next| next.depth <= depth)
+                .map_or(self.nodes.len(), |offset| below + offset);
+            self.nodes.drain(below..end);
+            self.selected_node = match self.selected_node {
+                Some(selected) if selected >= end => Some(selected - (end - below)),
+                Some(selected) if selected >= below => None,
+                selected => selected,
+            };
+        } else {
+            node.expanded = true;
+            self.expanded.insert(node.key.clone());
+            let mut children = Vec::new();
+            append_directory(&mut children, dir, depth + 1, &self.expanded);
+            let added = children.len();
+            self.nodes.splice(below..below, children);
+            self.selected_node = self.selected_node.map(|selected| {
+                if selected >= below {
+                    selected + added
+                } else {
+                    selected
+                }
+            });
         }
-        self.rebuild_tree(session);
     }
 
     pub(super) fn select_node(&mut self, index: usize) {
@@ -213,4 +241,137 @@ pub(super) fn file_stem(path: &Path) -> String {
         || path.display().to_string(),
         |stem| stem.to_string_lossy().into_owned(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::env;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process;
+
+    use editor_core::{Project, ProjectPreferences};
+
+    use super::{NodeKey, WadTab};
+    use crate::app::preferences::EditorPreferences;
+    use crate::app::session::Session;
+
+    fn project(tag: &str) -> (PathBuf, Session) {
+        let root = env::temp_dir().join(format!("room4doom-wad-tree-{tag}-{}", process::id()));
+        fs::create_dir_all(root.join("a/inner")).expect("create a/inner");
+        fs::create_dir_all(root.join("b")).expect("create b");
+        for file in ["a/inner/deep.txt", "a/one.txt", "b/two.txt", "c.txt"] {
+            fs::write(root.join(file), b"").expect("write a scratch file");
+        }
+        let mut session = Session::new(None, EditorPreferences::default());
+        session.project = Some(Project {
+            dir: Some(root.clone()),
+            wadfile: PathBuf::new(),
+            bsp_program: String::new(),
+            bsp_host: String::new(),
+            maps: Vec::new(),
+            things: Vec::new(),
+            sector_specials: Vec::new(),
+            line_specials: Vec::new(),
+            animations: Vec::new(),
+            imported_patches: Vec::new(),
+            textures: Vec::new(),
+            settings: ProjectPreferences::default(),
+        });
+        (root, session)
+    }
+
+    fn index_of(tab: &WadTab, key: &NodeKey) -> usize {
+        tab.nodes
+            .iter()
+            .position(|node| node.key == *key)
+            .expect("the node is listed")
+    }
+
+    fn listing(tab: &WadTab) -> Vec<(NodeKey, String, u16, bool, bool)> {
+        tab.nodes
+            .iter()
+            .map(|node| {
+                (
+                    node.key.clone(),
+                    node.label.clone(),
+                    node.depth,
+                    node.expandable,
+                    node.expanded,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn toggling_in_place_matches_a_full_rebuild() {
+        let (root, session) = project("rebuild");
+        let mut tab = WadTab::new();
+        tab.rebuild_tree(&session);
+
+        for dir in ["a", "a/inner", "b", "a", "b", "a", "a/inner"] {
+            let index = index_of(&tab, &NodeKey::Dir(root.join(dir)));
+            tab.toggle(index);
+            let mut rebuilt = WadTab::new();
+            rebuilt.expanded.clone_from(&tab.expanded);
+            rebuilt.rebuild_tree(&session);
+            assert_eq!(listing(&tab), listing(&rebuilt), "after toggling {dir}");
+        }
+        let shown: Vec<(&str, u16)> = tab
+            .nodes
+            .iter()
+            .map(|node| (node.label.as_str(), node.depth))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("a", 0),
+                ("inner", 1),
+                ("one.txt", 1),
+                ("b", 0),
+                ("c.txt", 0)
+            ],
+            "a is open, inner and b are closed"
+        );
+
+        fs::remove_dir_all(&root).expect("remove the scratch project");
+    }
+
+    #[test]
+    fn selection_follows_its_node_until_an_ancestor_collapses() {
+        let (root, session) = project("selection");
+        let mut tab = WadTab::new();
+        tab.rebuild_tree(&session);
+        let b = NodeKey::Dir(root.join("b"));
+        let two = NodeKey::File(root.join("b/two.txt"));
+
+        tab.toggle(index_of(&tab, &b));
+        tab.select_node(index_of(&tab, &two));
+        for dir in ["a", "a/inner", "a"] {
+            let index = index_of(&tab, &NodeKey::Dir(root.join(dir)));
+            tab.toggle(index);
+            assert_eq!(
+                tab.selected_node.map(|selected| &tab.nodes[selected].key),
+                Some(&two),
+                "after toggling {dir} above the selection"
+            );
+        }
+        tab.toggle(index_of(&tab, &b));
+        assert_eq!(
+            tab.selected_node, None,
+            "two.txt left the list with its folder"
+        );
+
+        tab.select_node(index_of(&tab, &b));
+        for state in ["open", "closed"] {
+            tab.toggle(index_of(&tab, &b));
+            assert_eq!(
+                tab.selected_node.map(|selected| &tab.nodes[selected].key),
+                Some(&b),
+                "b stays selected once {state}"
+            );
+        }
+
+        fs::remove_dir_all(&root).expect("remove the scratch project");
+    }
 }
