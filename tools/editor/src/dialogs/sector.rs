@@ -2,14 +2,13 @@
 
 pub(crate) mod actions;
 
-use iced::widget::image::{FilterMethod, Handle};
-use iced::widget::{self, Column, Image, Row, Widget as _, space};
-use iced::{ContentFit, Length};
+use iced::Length;
+use iced::widget::image::Handle;
+use iced::widget::{self, Column, Row, Scrollable, Widget as _};
+use ui_common::Element;
 use ui_common::draft::{NumberField, number_field};
-use ui_common::metrics::{GAP, LABEL_WIDTH, NUMBER_FIELD_WIDTH};
-use ui_common::virtual_list::ListScroll;
-use ui_common::widgets::{label, scrollbar, tool_button};
-use ui_common::{Element, form};
+use ui_common::metrics::{GAP, LABEL_WIDTH, NUMBER_FIELD_WIDTH, SCROLLBAR_SPACING};
+use ui_common::widgets::{Field, List, TILE_SIZE, Tile};
 
 use editor_core::ArenaKey as _;
 
@@ -25,7 +24,6 @@ use asset_picker::GfxEntry;
 const SLOTS: [FlatSlot; 2] = [FlatSlot::Ceil, FlatSlot::Floor];
 /// Wide enough for a height field beside its label.
 const PREVIEWS_WIDTH: f32 = LABEL_WIDTH + GAP + NUMBER_FIELD_WIDTH;
-const PREVIEW: f32 = 128.;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
@@ -77,8 +75,8 @@ impl Form for SectorDraft {
         format!("Sector editor · Sector {}", self.edit.sector_key.slot())
     }
 
-    fn view<'a>(&'a self, list: &'a ListScroll) -> Element<'a, DialogMessage> {
-        view(self, list)
+    fn view(&self) -> Element<'_, DialogMessage> {
+        view(self)
     }
 
     fn update(&mut self, cx: &mut Cx<'_>, control: Control) -> Reply {
@@ -91,10 +89,6 @@ impl Form for SectorDraft {
 
     fn has_apply(&self) -> bool {
         true
-    }
-
-    fn active_entry(&self) -> Option<usize> {
-        self.active_index
     }
 
     fn commit(&mut self, cx: &mut Cx<'_>) -> Damage {
@@ -162,18 +156,26 @@ fn slot_of(id: &widget::Id) -> Option<FlatSlot> {
     SLOTS.into_iter().find(|slot| height_id(*slot) == *id)
 }
 
-fn view<'a>(sector: &'a SectorDraft, scroll: &'a ListScroll) -> Element<'a, DialogMessage> {
+fn view(sector: &SectorDraft) -> Element<'_, DialogMessage> {
     let previews = Column::with_children(SLOTS.map(|slot| preview(sector, slot)))
         .spacing(GAP)
         .width(Length::Fill);
-    let previews = widget::scrollable(previews)
-        .direction(scrollbar())
+    let previews = Scrollable::new(previews)
+        .spacing(SCROLLBAR_SPACING)
         .width(PREVIEWS_WIDTH)
         .height(Length::Fill);
-    let flats = asset_picker::grid(scroll, &sector.entries, sector.active_index, |index| {
-        DialogMessage::from(Message::Pick(index))
-    });
-    Row::with_children([previews.boxed(), flats])
+    let entries = sector.entries.as_slice();
+    let active = sector.active_index;
+    let flats = List::grid(entries.len(), TILE_SIZE, move |index| {
+        let entry = &entries[index];
+        Tile::new(entry.thumb.as_ref(), entry.name.as_str())
+            .caption(format!("{}×{}", entry.tex_w, entry.tex_h))
+            .selected(active == Some(index))
+            .on_press(DialogMessage::from(Message::Pick(index)))
+            .boxed()
+    })
+    .reveal(active);
+    Row::with_children([previews.boxed(), flats.boxed()])
         .spacing(GAP)
         .height(Length::Fill)
         .boxed()
@@ -184,21 +186,9 @@ fn preview(sector: &SectorDraft, slot: FlatSlot) -> Element<'_, DialogMessage> {
         FlatSlot::Ceil => ("Ceiling", &sector.ceil_img, &sector.ceil_h),
         FlatSlot::Floor => ("Floor", &sector.floor_img, &sector.floor_h),
     };
-    let image: Element<'_, DialogMessage> = match image {
-        Some(handle) => Image::new(handle.clone())
-            .width(PREVIEW)
-            .height(PREVIEW)
-            .content_fit(ContentFit::Contain)
-            .filter_method(FilterMethod::Nearest)
-            .boxed(),
-        None => space().width(PREVIEW).height(PREVIEW).boxed(),
-    };
-    let flat = tool_button(
-        Column::with_children([image, label(name).boxed()]).boxed(),
-        sector.selected_slot == slot,
-    )
-    .width(Length::Fill)
-    .on_press(DialogMessage::from(Message::Slot(slot)));
+    let flat = Tile::new(image.as_ref(), name)
+        .selected(sector.selected_slot == slot)
+        .on_press(DialogMessage::from(Message::Slot(slot)));
     let control = number_field(
         height_id(slot),
         height,
@@ -206,7 +196,7 @@ fn preview(sector: &SectorDraft, slot: FlatSlot) -> Element<'_, DialogMessage> {
         move |delta| DialogMessage::from(Message::Step(slot, delta)),
         DialogMessage::from(Message::Submit),
     );
-    Column::with_children([flat.boxed(), form::field("Height", control)])
+    Column::with_children([flat.boxed(), Field::new("Height", control).boxed()])
         .spacing(GAP)
         .boxed()
 }

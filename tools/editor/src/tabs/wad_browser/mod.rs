@@ -11,14 +11,12 @@ use std::rc::Rc;
 
 use editor_core::{Project, import_wad_map, load_map_ron};
 use iced::advanced::mouse::{Click, click};
-use iced::widget::scrollable::Viewport;
 use iced::widget::{self, Row, Widget as _};
 use iced::{Length, Point, mouse};
 use ui_common::Element;
 use ui_common::metrics::{GAP, ROW_MIN};
 use ui_common::splitter::{Pane, splitter};
-use ui_common::virtual_list::{ListScroll, scroll_to_index};
-use ui_common::widgets::framed;
+use ui_common::widgets::Panel;
 use wad::WadData;
 
 use self::lumps::{LumpKind, LumpRow};
@@ -69,8 +67,6 @@ pub(crate) enum Message {
     Lump(usize),
     Filter(String),
     Kind(Option<LumpKind>),
-    TreeScrolled(Viewport),
-    LumpsScrolled(Viewport),
     ResizeTree(f32),
     ResizeLumps(f32),
     /// A column drag ended; the widths persist.
@@ -114,8 +110,6 @@ pub(crate) struct WadTab {
     preview: Preview,
     selected_map: Option<MapSource>,
     wireframes: HashMap<(usize, String), Rc<Wireframe>>,
-    tree_scroll: ListScroll,
-    lump_scroll: ListScroll,
     last_click: Option<(List, Click)>,
 }
 
@@ -160,8 +154,6 @@ impl WadTab {
             preview: Preview::default(),
             selected_map: None,
             wireframes: HashMap::new(),
-            tree_scroll: ListScroll::default(),
-            lump_scroll: ListScroll::default(),
             last_click: None,
         }
     }
@@ -245,15 +237,11 @@ impl WadTab {
             Message::Filter(text) => {
                 self.filter = text.to_uppercase();
                 self.filter_lumps();
-                return self.reveal_lump();
             }
             Message::Kind(kind) => {
                 self.kind = kind;
                 self.filter_lumps();
-                return self.reveal_lump();
             }
-            Message::TreeScrolled(viewport) => self.tree_scroll.on_scroll(viewport),
-            Message::LumpsScrolled(viewport) => self.lump_scroll.on_scroll(viewport),
             Message::ResizeTree(width) => {
                 session.prefs.browser_tree_w = clamped(width, &TREE_WIDTHS);
             }
@@ -309,12 +297,6 @@ impl WadTab {
             Nav::Up | Nav::Down | Nav::Home | Nav::End => {
                 if let Some(index) = step(nav, self.selected_node, self.nodes.len()) {
                     self.select_node(index);
-                    return Action::Task(scroll_to_index(
-                        TREE_LIST,
-                        &self.tree_scroll,
-                        index,
-                        ROW_MIN,
-                    ));
                 }
             }
         }
@@ -331,12 +313,8 @@ impl WadTab {
                     .map_or(Action::None, |index| self.activate_lump(index));
             }
             Nav::Up | Nav::Down | Nav::Home | Nav::End => {
-                let current = self
-                    .selected_lump
-                    .and_then(|selected| self.visible_lumps.iter().position(|&i| i == selected));
-                if let Some(row) = step(nav, current, self.visible_lumps.len()) {
+                if let Some(row) = step(nav, self.selected_row(), self.visible_lumps.len()) {
                     self.select_lump(self.visible_lumps[row]);
-                    return self.reveal_lump();
                 }
             }
         }
@@ -378,8 +356,7 @@ impl WadTab {
         let tree_width = clamped(session.prefs.browser_tree_w, &TREE_WIDTHS);
         let mut columns = Vec::with_capacity(5);
         columns.push(
-            framed(self.tree_view())
-                .padding(GAP)
+            Panel::new(self.tree_view())
                 .width(tree_width)
                 .height(Length::Fill)
                 .boxed(),
@@ -393,8 +370,7 @@ impl WadTab {
         if self.selected_wad.is_some() {
             let lump_width = clamped(session.prefs.browser_lump_w, &LUMP_WIDTHS);
             columns.push(
-                framed(self.lump_view())
-                    .padding(GAP)
+                Panel::new(self.lump_view())
                     .width(lump_width)
                     .height(Length::Fill)
                     .boxed(),
@@ -407,8 +383,7 @@ impl WadTab {
             ));
         }
         columns.push(
-            framed(self.preview_view())
-                .padding(GAP)
+            Panel::new(self.preview_view())
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .boxed(),

@@ -6,15 +6,17 @@ use std::rc::Rc;
 
 use editor_core::NodesFormat;
 use iced::alignment::Vertical;
-use iced::widget::{self, Column, Row, Widget as _, radio, scrollable, text, toggler};
-use iced::{Length, Pixels, Theme};
+use iced::widget::{
+    self, Column, PickList, Row, Scrollable, Text, TextInput, Widget as _, radio, text, toggler,
+};
+use iced::{Length, Theme};
+use ui_common::Element;
 use ui_common::appearance::{ThemeMode, named, themes};
 use ui_common::draft::Draft;
-use ui_common::metrics::{CHECKBOX_SIZE, CHECKBOX_SPACING, GAP, LINE_HEIGHT, TEXT_SIZE};
-use ui_common::widgets::{button, label, pick_list, scrollbar, text_field, tool_button};
-use ui_common::{Element, form};
-
-use ui_common::virtual_list::ListScroll;
+use ui_common::metrics::{
+    CHECKBOX_SIZE, CHECKBOX_SPACING, CONTROL_PADDING, FIELD_PADDING, GAP, SCROLLBAR_SPACING,
+};
+use ui_common::widgets::{Button, Field, Section};
 
 use super::form::{Cx, Form, Reply};
 use super::{Control, DialogKind, Message as DialogMessage, NODES_FORMATS, PathField};
@@ -254,7 +256,7 @@ impl Form for PreferencesDraft {
         "Preferences".to_owned()
     }
 
-    fn view<'a>(&'a self, _: &'a ListScroll) -> Element<'a, DialogMessage> {
+    fn view(&self) -> Element<'_, DialogMessage> {
         view(self)
     }
 
@@ -302,22 +304,22 @@ impl Form for PreferencesDraft {
 }
 
 fn view(draft: &PreferencesDraft) -> Element<'_, DialogMessage> {
-    let tab_button = |tab: PreferencesTab, name: &'static str| {
-        tool_button(label(name).boxed(), draft.tab == tab)
+    let tabs = [
+        (PreferencesTab::Settings, "Settings"),
+        (PreferencesTab::Controls, "Controls"),
+    ]
+    .map(|(tab, name)| {
+        Button::tool(name, draft.tab == tab)
             .on_press(DialogMessage::from(Message::Tab(tab)))
             .boxed()
-    };
-    let tabs = Row::with_children([
-        tab_button(PreferencesTab::Settings, "Settings"),
-        tab_button(PreferencesTab::Controls, "Controls"),
-    ])
-    .spacing(GAP);
+    });
+    let tabs = Row::with_children(tabs).spacing(GAP);
     let (id, content) = match draft.tab {
         PreferencesTab::Settings => (SETTINGS, settings(draft)),
         PreferencesTab::Controls => (CONTROLS, controls()),
     };
-    let panel = scrollable(content)
-        .direction(scrollbar())
+    let panel = Scrollable::new(content)
+        .spacing(SCROLLBAR_SPACING)
         .id(id)
         .width(Length::Fill)
         .height(Length::Fill);
@@ -328,22 +330,45 @@ fn view(draft: &PreferencesDraft) -> Element<'_, DialogMessage> {
 }
 
 fn settings(draft: &PreferencesDraft) -> Element<'_, DialogMessage> {
-    let wall_preview = WALL_PREVIEW.map(|field| entry(draft, field));
+    let wall_preview = WALL_PREVIEW.map(|field| {
+        let input = TextInput::new("", draft.texts.get(field).text())
+            .id(field.id())
+            .padding(FIELD_PADDING)
+            .on_input(move |text| DialogMessage::from(Message::Text(field, text)));
+        Field::new(field.label(), input.boxed()).boxed()
+    });
     Column::with_children([
         behaviour(draft),
-        form::section("Wall preview size", wall_preview),
-        form::section("Appearance", appearance(draft)),
+        Section::new("Wall preview size", wall_preview).boxed(),
+        Section::new("Appearance", appearance(draft)).boxed(),
     ])
     .spacing(GAP)
     .boxed()
 }
 
 fn behaviour(draft: &PreferencesDraft) -> Element<'_, DialogMessage> {
+    let paths = [
+        (PrefsField::Engine, PathField::Engine),
+        (PrefsField::Iwad, PathField::Iwad),
+    ]
+    .map(|(field, path)| {
+        let input = TextInput::new("", draft.texts.get(field).text())
+            .id(field.id())
+            .padding(FIELD_PADDING)
+            .on_input(move |text| DialogMessage::from(Message::Text(field, text)));
+        let browse = Button::new("Browse…").on_press(DialogMessage::Control(Control::Browse(path)));
+        let row = Row::with_children([input.boxed(), browse.boxed()])
+            .spacing(GAP)
+            .align_y(Vertical::Center);
+        Field::new(field.label(), row.boxed()).boxed()
+    });
     let light_anim =
         toggler(draft.light_anim).on_toggle(|on| DialogMessage::from(Message::LightAnim(on)));
-    Column::with_children([
-        browsed(draft, PrefsField::Engine, PathField::Engine),
-        browsed(draft, PrefsField::Iwad, PathField::Iwad),
+    let hover_delay = TextInput::new("", draft.texts.get(PrefsField::HoverDelay).text())
+        .id(PrefsField::HoverDelay.id())
+        .padding(FIELD_PADDING)
+        .on_input(|text| DialogMessage::from(Message::Text(PrefsField::HoverDelay, text)));
+    Column::with_children(paths.into_iter().chain([
         listed(
             "Launch type",
             &draft.launch_choices,
@@ -358,7 +383,7 @@ fn behaviour(draft: &PreferencesDraft) -> Element<'_, DialogMessage> {
             draft.bsp_anim,
             Message::BspAnim,
         ),
-        form::field("Animate lights", light_anim.boxed()),
+        Field::new("Animate lights", light_anim.boxed()).boxed(),
         choice(
             "Toolbar",
             TOOLBARS,
@@ -366,8 +391,8 @@ fn behaviour(draft: &PreferencesDraft) -> Element<'_, DialogMessage> {
             Message::Toolbar,
         ),
         choice("Preview", PREVIEWS, draft.preview_mode, Message::Preview),
-        entry(draft, PrefsField::HoverDelay),
-    ])
+        Field::new(PrefsField::HoverDelay.label(), hover_delay.boxed()).boxed(),
+    ]))
     .spacing(GAP)
     .boxed()
 }
@@ -380,12 +405,10 @@ fn appearance(draft: &PreferencesDraft) -> Vec<Element<'_, DialogMessage>> {
         })
         .size(CHECKBOX_SIZE)
         .spacing(CHECKBOX_SPACING)
-        .text_size(TEXT_SIZE)
-        .line_height(Pixels(LINE_HEIGHT))
         .boxed()
     });
     vec![
-        form::field("Theme mode", Row::with_children(modes).spacing(GAP).boxed()),
+        Field::new("Theme mode", Row::with_children(modes).spacing(GAP).boxed()).boxed(),
         theme_choice("Light theme", &look.light_theme, false, Message::LightTheme),
         theme_choice("Dark theme", &look.dark_theme, true, Message::DarkTheme),
         choice(
@@ -395,26 +418,6 @@ fn appearance(draft: &PreferencesDraft) -> Vec<Element<'_, DialogMessage>> {
             Message::Gradient,
         ),
     ]
-}
-
-fn entry(draft: &PreferencesDraft, field: PrefsField) -> Element<'_, DialogMessage> {
-    let input = text_field(field.id(), "", draft.texts.get(field).text())
-        .on_input(move |text| DialogMessage::from(Message::Text(field, text)));
-    form::field(field.label(), input.boxed())
-}
-
-fn browsed(
-    draft: &PreferencesDraft,
-    field: PrefsField,
-    path: PathField,
-) -> Element<'_, DialogMessage> {
-    let input = text_field(field.id(), "", draft.texts.get(field).text())
-        .on_input(move |text| DialogMessage::from(Message::Text(field, text)));
-    let browse = button("Browse…").on_press(DialogMessage::Control(Control::Browse(path)));
-    let row = Row::with_children([input.boxed(), browse.boxed()])
-        .spacing(GAP)
-        .align_y(Vertical::Center);
-    form::field(field.label(), row.boxed())
 }
 
 fn choice<T, const N: usize>(
@@ -430,14 +433,13 @@ where
         .iter()
         .find(|(value, _)| *value == selected)
         .copied();
-    let list = pick_list(
-        options,
-        current,
-        |(_, shown): &(T, &str)| (*shown).to_owned(),
-        move |(value, _)| DialogMessage::from(on_select(value)),
-    )
+    let list = PickList::new(current, options, |(_, shown): &(T, &str)| {
+        (*shown).to_owned()
+    })
+    .on_select(move |(value, _)| DialogMessage::from(on_select(value)))
+    .padding(CONTROL_PADDING)
     .width(Length::Fill);
-    form::field(name, list.boxed())
+    Field::new(name, list.boxed()).boxed()
 }
 
 /// A pick list over loaded `options`, labelled by their second part.
@@ -451,14 +453,11 @@ where
     V: Clone + PartialEq + 'a,
 {
     let current = options.iter().find(|(value, _)| value == selected);
-    let list = pick_list(
-        options,
-        current,
-        |(_, shown): &(V, String)| shown.clone(),
-        move |(value, _)| DialogMessage::from(on_select(value)),
-    )
-    .width(Length::Fill);
-    form::field(name, list.boxed())
+    let list = PickList::new(current, options, |(_, shown): &(V, String)| shown.clone())
+        .on_select(move |(value, _)| DialogMessage::from(on_select(value)))
+        .padding(CONTROL_PADDING)
+        .width(Length::Fill);
+    Field::new(name, list.boxed()).boxed()
 }
 
 /// Iced's built-in themes of one darkness; an unknown saved name shows as Iced's Light or Dark.
@@ -468,14 +467,11 @@ fn theme_choice(
     dark: bool,
     on_select: fn(Theme) -> Message,
 ) -> Element<'static, DialogMessage> {
-    let list = pick_list(
-        themes(dark),
-        Some(named(selected, dark)),
-        Theme::to_string,
-        move |theme| DialogMessage::from(on_select(theme)),
-    )
-    .width(Length::Fill);
-    form::field(name, list.boxed())
+    let list = PickList::new(Some(named(selected, dark)), themes(dark), Theme::to_string)
+        .on_select(move |theme| DialogMessage::from(on_select(theme)))
+        .padding(CONTROL_PADDING)
+        .width(Length::Fill);
+    Field::new(name, list.boxed()).boxed()
 }
 
 fn controls() -> Element<'static, DialogMessage> {
@@ -503,18 +499,18 @@ fn controls_section(
     };
     let rows = bindings.iter().map(|(action, keys)| {
         let keys = if primary_modifier {
-            label(format!("{modifier}{keys}"))
+            Text::new(format!("{modifier}{keys}"))
         } else {
-            label(*keys)
+            Text::new(*keys)
         };
         Row::with_children([
-            label(*action).width(Length::Fill).boxed(),
+            Text::new(*action).width(Length::Fill).boxed(),
             keys.style(text::secondary).width(KEYS_WIDTH).boxed(),
         ])
         .spacing(GAP)
         .boxed()
     });
-    form::section(title, rows)
+    Section::new(title, rows).boxed()
 }
 
 #[cfg(test)]

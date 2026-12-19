@@ -4,10 +4,11 @@ pub(crate) mod map_editor;
 pub(crate) mod texture_editor;
 pub(crate) mod wad_browser;
 
+use iced::widget::text::IntoFragment as _;
 use iced::widget::{Row, Widget as _};
 use ui_common::Element;
-use ui_common::metrics::GAP;
-use ui_common::widgets::{label, tool_button};
+use ui_common::metrics::{BAR_PADDING, GAP};
+use ui_common::widgets::Button;
 
 use crate::app::Message;
 
@@ -24,17 +25,17 @@ pub(crate) enum Tab {
 pub(crate) fn tab_bar<'a>(selected: Tab, map: Option<&str>) -> Element<'a, Message> {
     let tabs = TABS.map(|tab| {
         let name = match (tab, map) {
-            (Tab::Project, _) => label("Project"),
-            (Tab::Map, Some(map)) => label(format!("Map - {map}")),
-            (Tab::Map, None) => label("Map"),
-            (Tab::Textures, _) => label("Texture Editor"),
+            (Tab::Project, _) => "Project".into_fragment(),
+            (Tab::Map, Some(map)) => format!("Map - {map}").into_fragment(),
+            (Tab::Map, None) => "Map".into_fragment(),
+            (Tab::Textures, _) => "Texture Editor".into_fragment(),
         };
-        tool_button(name.boxed(), tab == selected)
+        Button::tool(name, tab == selected)
             .on_press(Message::SelectTab(tab))
             .boxed()
     });
     Row::with_children(tabs)
         .spacing(GAP)
-        .padding([GAP / 2., GAP])
+        .padding(BAR_PADDING)
         .boxed()
 }

@@ -19,15 +19,14 @@ use iced::event::{self, Event};
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
 use iced::theme::Mode;
-use iced::widget::{self, Column, Row, Space, Widget as _, container};
+use iced::widget::{self, Column, Row, Space, Text, Widget as _, container};
 use iced::{Length, Padding, Size, Subscription, Task, Theme, mouse, window};
 use ui_common::appearance::{backdrop, system_modes};
 #[cfg(not(target_os = "macos"))]
 use ui_common::menu::bar::menu_bar;
-use ui_common::metrics::GAP;
+use ui_common::metrics::{BAR_PADDING, GAP};
 #[cfg(target_os = "macos")]
 use ui_common::pinch::Pinch;
-use ui_common::widgets::label;
 use ui_common::window::settings as window_settings;
 #[cfg(target_os = "macos")]
 use ui_common::window::{add_glass, glass_settings, titlebar_height};
@@ -867,8 +866,8 @@ impl EditorApp {
         page.push(container(body).height(Length::Fill).boxed());
         if let Some(status) = &self.shell.status {
             page.push(
-                container(label(status.as_str()))
-                    .padding([GAP / 2.0, GAP])
+                container(Text::new(status.as_str()))
+                    .padding(BAR_PADDING)
                     .width(Length::Fill)
                     .style(container::rounded_box)
                     .boxed(),
@@ -953,15 +952,16 @@ mod tests {
 
     use editor_core::wad_export::export_map_pwad_with_lumps_traced;
     use editor_core::{ExportOptions, LineKey, Project, VertKey, load_map_ron};
+    use iced::Point;
     use iced::keyboard::key::{Code, Physical};
     use iced::keyboard::{Location, Modifiers};
-    use iced::{Point, Settings};
     use iced_test::Simulator;
     use iced_test::simulator::click;
     use rbsp::BuildEvent;
     use ui_common::appearance::{CanvasColors, ThemeMode};
     use ui_common::draft::DraftKey;
     use ui_common::metrics::CHECKBOX_SIZE;
+    use ui_common::window::app_settings;
 
     use super::*;
     use crate::assets::EditorAssets;
@@ -1047,7 +1047,7 @@ mod tests {
         let dialog = open(app, DialogRequest::Preferences);
         let clicked: Vec<dialogs::Message> = {
             let view = app.dialogs.view();
-            let mut ui = Simulator::with_size(Settings::default(), Size::new(640., 2000.), view);
+            let mut ui = Simulator::with_size(app_settings(), Size::new(640., 2000.), view);
             let mode = ui
                 .find("Theme mode")
                 .expect("the Settings tab shows the theme mode")
@@ -1081,7 +1081,7 @@ mod tests {
         open(app, DialogRequest::Preferences);
         let picked: Vec<dialogs::Message> = {
             let view = app.dialogs.view();
-            let mut ui = Simulator::with_size(Settings::default(), Size::new(640., 2000.), view);
+            let mut ui = Simulator::with_size(app_settings(), Size::new(640., 2000.), view);
             let field = ui
                 .find("Dark theme")
                 .expect("the Settings tab lists dark themes")

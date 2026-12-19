@@ -1,13 +1,14 @@
 //! Window settings and parenting shared by the tools.
 
-use iced::Size;
 #[cfg(target_os = "macos")]
 use iced::Task;
+use iced::widget::text::LineHeight;
 use iced::window::Settings;
 #[cfg(target_os = "macos")]
 use iced::window::settings::PlatformSpecific;
 #[cfg(target_os = "macos")]
 use iced::window::{self, Window};
+use iced::{Pixels, Size};
 #[cfg(target_os = "macos")]
 use objc2::MainThreadMarker;
 #[cfg(target_os = "macos")]
@@ -17,6 +18,16 @@ use objc2_app_kit::{NSApplication, NSWindowOrderingMode, NSWindowTabbingMode};
 use crate::appkit::ns_window;
 #[cfg(target_os = "macos")]
 use crate::glass;
+use crate::metrics::{LINE_HEIGHT, TEXT_SIZE};
+
+/// Application settings carrying the text size and line height every widget falls back to.
+pub fn app_settings() -> iced::Settings {
+    iced::Settings {
+        text_size: Pixels(TEXT_SIZE),
+        line_height: LineHeight::Absolute(Pixels(LINE_HEIGHT)),
+        ..iced::Settings::default()
+    }
+}
 
 pub fn settings(size: Size, min_size: Option<Size>) -> Settings {
     Settings {

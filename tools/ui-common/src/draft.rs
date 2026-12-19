@@ -3,10 +3,10 @@ use std::ops::RangeInclusive;
 
 use iced::Element;
 use iced::alignment::Vertical;
-use iced::widget::{self, Row, Widget as _, button};
+use iced::widget::{self, Row, TextInput, Widget as _};
 
-use crate::metrics::{NUMBER_FIELD_WIDTH, STEP_BUTTON_WIDTH, STEPPER_SPACING};
-use crate::widgets::{centered_label, control, text_field};
+use crate::metrics::{FIELD_PADDING, NUMBER_FIELD_WIDTH, STEP_BUTTON_WIDTH, STEPPER_SPACING};
+use crate::widgets::Button;
 
 const HISTORY_LIMIT: usize = 100;
 
@@ -175,27 +175,26 @@ pub fn number_field<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let decrease = field.can_decrease().then(|| on_step(-1));
     let increase = field.can_increase().then(|| on_step(1));
-    let input: Element<'a, M> = text_field(id, "", field.text())
-        .on_input(on_input)
-        .on_submit(on_submit)
-        .boxed();
     Row::with_children([
-        step_button("\u{2212}", decrease),
-        input,
-        step_button("+", increase),
+        Button::new("\u{2212}")
+            .width(STEP_BUTTON_WIDTH)
+            .on_press_maybe(decrease)
+            .boxed(),
+        TextInput::new("", field.text())
+            .id(id)
+            .padding(FIELD_PADDING)
+            .on_input(on_input)
+            .on_submit(on_submit)
+            .boxed(),
+        Button::new("+")
+            .width(STEP_BUTTON_WIDTH)
+            .on_press_maybe(increase)
+            .boxed(),
     ])
     .spacing(STEPPER_SPACING)
     .align_y(Vertical::Center)
     .width(NUMBER_FIELD_WIDTH)
     .boxed()
-}
-
-fn step_button<'a, M: Clone + 'a>(glyph: &'a str, press: Option<M>) -> Element<'a, M> {
-    control(centered_label(glyph))
-        .width(STEP_BUTTON_WIDTH)
-        .on_press_maybe(press)
-        .style(button::secondary)
-        .boxed()
 }
 
 #[cfg(test)]

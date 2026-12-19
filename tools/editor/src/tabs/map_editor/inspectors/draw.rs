@@ -1,14 +1,15 @@
 //! Draw settings: heights and textures the DRAW tool gives new geometry.
 
 use iced::alignment::Vertical;
-use iced::widget::{Row, Widget as _};
-use ui_common::widgets::button;
-use ui_common::{Element, form};
+use iced::widget::{Row, TextInput, Widget as _};
+use ui_common::Element;
+use ui_common::metrics::FIELD_PADDING;
+use ui_common::widgets::{Button, Field, Section};
 
-use super::{DrawField, FieldKey, INLINE_SPACING, Message, Owner, input};
+use super::{DrawField, FieldKey, Message, Owner};
 use crate::dialogs::asset_picker::actions::TexBrowseTarget;
 use crate::level_editor::tool::Tool;
-use crate::tabs::map_editor::MapTab;
+use crate::tabs::map_editor::{INLINE_SPACING, MapTab};
 
 /// Label, field and, for a texture, the browse button's label and picker target.
 const FIELDS: [(&str, DrawField, Option<Browse>); 5] = [
@@ -38,11 +39,18 @@ pub(super) fn view(tab: &MapTab) -> Option<Element<'_, Message>> {
         return None;
     }
     let rows = FIELDS.iter().map(|&(name, field, browse)| {
-        let control = input(tab, &Owner::Brush, FieldKey::Draw(field));
+        let key = FieldKey::Draw(field);
+        let control = TextInput::new("", tab.document.drafts.text(&Owner::Brush, key))
+            .id(key.id())
+            .padding(FIELD_PADDING)
+            .on_input(move |text| key.input(text))
+            .on_submit(Message::Submit)
+            .boxed();
         let control = match browse {
             Some((caption, target)) => {
-                let browse: Element<'_, Message> =
-                    button(caption).on_press(Message::Browse(target)).boxed();
+                let browse = Button::new(caption)
+                    .on_press(Message::Browse(target))
+                    .boxed();
                 Row::with_children([control, browse])
                     .spacing(INLINE_SPACING)
                     .align_y(Vertical::Center)
@@ -50,7 +58,7 @@ pub(super) fn view(tab: &MapTab) -> Option<Element<'_, Message>> {
             }
             None => control,
         };
-        form::field(name, control)
+        Field::new(name, control).boxed()
     });
-    Some(form::section("Draw settings", rows))
+    Some(Section::new("Draw settings", rows).boxed())
 }

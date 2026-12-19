@@ -5,18 +5,19 @@ use std::mem;
 
 use editor_core::{AnimDef, Name8};
 use iced::Length;
-use iced::alignment::Vertical;
-use iced::widget::{self, Column, Row, Rule, Widget as _, rule, text};
+use iced::widget::{
+    self, Column, PickList, Rule, Scrollable, Text, TextInput, Widget as _, rule, text,
+};
+use ui_common::Element;
 use ui_common::draft::Draft;
-use ui_common::metrics::{GAP, LABEL_WIDTH, SEPARATOR_THICKNESS};
-use ui_common::widgets::{button, framed, label, pick_list, text_field};
-use ui_common::{Element, form};
+use ui_common::metrics::{
+    CONTROL_PADDING, FIELD_PADDING, GAP, SCROLLBAR_SPACING, SEPARATOR_THICKNESS,
+};
+use ui_common::widgets::{Button, Field, Panel};
 use wad::animations::AnimationDef;
 
-use ui_common::virtual_list::ListScroll;
-
 use super::form::{Cx, Form, Reply};
-use super::{Control, DialogKind, Message as DialogMessage, scrolling};
+use super::{Control, DialogKind, Message as DialogMessage};
 use crate::app::action::Action;
 use crate::app::session::Session;
 use crate::assets::EditorAssets;
@@ -234,8 +235,12 @@ impl Form for AnimationsDraft {
         "Animations".to_owned()
     }
 
-    fn view<'a>(&'a self, _: &'a ListScroll) -> Element<'a, DialogMessage> {
-        scrolling(view(self))
+    fn view(&self) -> Element<'_, DialogMessage> {
+        Scrollable::new(view(self))
+            .spacing(SCROLLBAR_SPACING)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed()
     }
 
     fn update(&mut self, _: &mut Cx<'_>, control: Control) -> Reply {
@@ -268,45 +273,47 @@ impl Form for AnimationsDraft {
 }
 
 fn view(draft: &AnimationsDraft) -> Element<'_, DialogMessage> {
-    let add = button("Add sequence").on_press(DialogMessage::from(Message::Add));
+    let add = Button::new("Add sequence").on_press(DialogMessage::from(Message::Add));
     let separator: Rule<'_> = rule::horizontal(SEPARATOR_THICKNESS);
     let mut controls = vec![fields(&draft.new), add.boxed(), separator.boxed()];
     controls.extend(draft.rows.iter().map(|row| {
         let remove =
-            button("Remove sequence").on_press(DialogMessage::from(Message::Remove(row.id)));
-        framed(
+            Button::new("Remove sequence").on_press(DialogMessage::from(Message::Remove(row.id)));
+        Panel::new(
             Column::with_children([fields(row), remove.boxed()])
                 .spacing(GAP)
                 .boxed(),
         )
-        .padding(GAP)
         .width(Length::Fill)
         .boxed()
     }));
     controls.extend(draft.builtins.iter().map(|animation| builtin(animation)));
     if !draft.error.is_empty() {
-        controls.push(label(draft.error).style(text::danger).boxed());
+        controls.push(Text::new(draft.error).style(text::danger).boxed());
     }
     Column::with_children(controls).spacing(GAP).boxed()
 }
 
 fn fields(row: &SequenceDraft) -> Element<'_, DialogMessage> {
     let id = row.id;
-    let kind = pick_list(
-        KINDS,
+    let kind = PickList::new(
         KINDS
             .iter()
             .find(|(is_texture, _)| *is_texture == row.is_texture)
             .copied(),
+        KINDS,
         |(_, name): &(bool, &str)| (*name).to_owned(),
-        move |(is_texture, _)| DialogMessage::from(Message::Kind(id, is_texture)),
     )
+    .on_select(move |(is_texture, _)| DialogMessage::from(Message::Kind(id, is_texture)))
+    .padding(CONTROL_PADDING)
     .width(Length::Fill);
-    let mut rows = vec![form::field("Type", kind.boxed())];
+    let mut rows = vec![Field::new("Type", kind.boxed()).boxed()];
     rows.extend(FIELDS.map(|field| {
-        let input = text_field(field_id(id, field), "", row.text(field))
+        let input = TextInput::new("", row.text(field))
+            .id(field_id(id, field))
+            .padding(FIELD_PADDING)
             .on_input(move |text| DialogMessage::from(Message::Input(id, field, text)));
-        form::field(field.label(), input.boxed())
+        Field::new(field.label(), input.boxed()).boxed()
     }));
     Column::with_children(rows).spacing(GAP).boxed()
 }
@@ -317,21 +324,14 @@ fn builtin(animation: &AnimationDef) -> Element<'_, DialogMessage> {
     } else {
         "Flat"
     };
-    let row = |name: &'static str, value: Element<'static, DialogMessage>| {
-        Row::with_children([label(name).width(LABEL_WIDTH).boxed(), value])
-            .spacing(GAP)
-            .align_y(Vertical::Center)
-            .boxed()
-    };
     let rows = [
-        label("Built-in").style(text::secondary).boxed(),
-        row("Type", label(kind).boxed()),
-        row("Start", label(animation.start_name).boxed()),
-        row("End", label(animation.end_name).boxed()),
-        row("Speed", label(animation.speed.to_string()).boxed()),
+        Text::new("Built-in").style(text::secondary).boxed(),
+        Field::new("Type", Text::new(kind).boxed()).boxed(),
+        Field::new("Start", Text::new(animation.start_name).boxed()).boxed(),
+        Field::new("End", Text::new(animation.end_name).boxed()).boxed(),
+        Field::new("Speed", Text::new(animation.speed.to_string()).boxed()).boxed(),
     ];
-    framed(Column::with_children(rows).spacing(GAP).boxed())
-        .padding(GAP)
+    Panel::new(Column::with_children(rows).spacing(GAP).boxed())
         .width(Length::Fill)
         .boxed()
 }

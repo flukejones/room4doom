@@ -446,12 +446,11 @@ mod tests {
     use iced::event;
     use iced::keyboard::key::{Named, NativeCode, Physical};
     use iced::keyboard::{self, Key, Modifiers};
-    use iced::widget::{Column, Container};
+    use iced::widget::{Column, Container, button};
     use iced_test::simulator;
 
     use super::*;
     use crate::menu::MenuRow;
-    use crate::widgets::button;
 
     #[derive(Clone, Debug, PartialEq)]
     enum Msg {

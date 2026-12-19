@@ -1,11 +1,8 @@
 //! Texture and animation commands. All mutations pass through the tab's undo stack.
 
 use editor_core::{AnimDef, Name8, PatchPlacement, TextureDef};
-use ui_common::metrics::ROW_MIN;
-use ui_common::virtual_list::scroll_to_index;
 
-use super::{EditAction, Field, PATCH_OFFSETS, TEXTURE_LIST, TextureTab};
-use crate::app::action::Action;
+use super::{EditAction, Field, PATCH_OFFSETS, TextureTab};
 use crate::app::session::Session;
 
 impl TextureTab {
@@ -187,7 +184,7 @@ impl TextureTab {
             .retain(|field, _| matches!(field, Field::Width | Field::Height));
     }
 
-    pub(super) fn nudge(&mut self, session: &mut Session, x: i32, y: i32) -> Action {
+    pub(super) fn nudge(&mut self, session: &mut Session, x: i32, y: i32) {
         if let Some(patch) = self.selected_patch {
             self.edit_texture(session, |def| {
                 if let Some(patch) = def.patches.get_mut(patch) {
@@ -195,28 +192,22 @@ impl TextureTab {
                     patch.origin_y = offset(patch.origin_y, y);
                 }
             });
-            return Action::None;
+            return;
         }
         let count = session
             .assets
             .as_ref()
             .map_or(0, |assets| assets.textures().len());
         let Some(last) = count.checked_sub(1) else {
-            return Action::None;
+            return;
         };
         let current = self.current.unwrap_or(0);
         let next = match y.signum() {
             -1 => current.saturating_sub(1),
             1 => (current + 1).min(last),
-            _ => return Action::None,
+            _ => return,
         };
         self.select(Some(next));
-        Action::Task(scroll_to_index(
-            TEXTURE_LIST,
-            &self.texture_scroll,
-            next,
-            ROW_MIN,
-        ))
     }
 
     pub(super) fn commit_numbers(&mut self, session: &mut Session) {

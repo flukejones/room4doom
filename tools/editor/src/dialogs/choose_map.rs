@@ -1,12 +1,10 @@
 //! Map selection from the loaded WADs.
 
-use iced::widget::{self, Column, Widget as _, scrollable};
-use iced::{Length, Size};
+use iced::Size;
+use iced::widget::{self, Widget as _};
 use ui_common::Element;
 use ui_common::metrics::ROW_MIN;
-use ui_common::widgets::{row_label, scrollbar, tool_button};
-
-use ui_common::virtual_list::ListScroll;
+use ui_common::widgets::{List, ListRow};
 
 use super::form::{Cx, Form, Reply};
 use super::{Control, DialogKind, FRAME_HEIGHT, Message};
@@ -38,8 +36,15 @@ impl Form for MapsDraft {
         "Choose map".to_owned()
     }
 
-    fn view<'a>(&'a self, _: &'a ListScroll) -> Element<'a, Message> {
-        view(self)
+    fn view(&self) -> Element<'_, Message> {
+        let maps = self.maps.as_slice();
+        List::new(maps.len(), move |index| {
+            ListRow::new(maps[index].as_str())
+                .on_press(Message::Control(Control::ChooseMap(index)))
+                .boxed()
+        })
+        .id(MAP_LIST)
+        .boxed()
     }
 
     fn update(&mut self, _: &mut Cx<'_>, control: Control) -> Reply {
@@ -65,22 +70,6 @@ pub(super) fn window_size(rows: usize) -> Size {
     Size::new(WIDTH, FRAME_HEIGHT + rows as f32 * ROW_MIN)
 }
 
-fn view(draft: &MapsDraft) -> Element<'_, Message> {
-    let rows = draft.maps.iter().enumerate().map(|(index, map)| {
-        tool_button(row_label(map.as_str()).boxed(), false)
-            .width(Length::Fill)
-            .height(ROW_MIN)
-            .on_press(Message::Control(Control::ChooseMap(index)))
-            .boxed()
-    });
-    scrollable(Column::with_children(rows).width(Length::Fill))
-        .direction(scrollbar())
-        .id(MAP_LIST)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .boxed()
-}
-
 #[cfg(test)]
 mod tests {
     use iced::Theme;
@@ -93,10 +82,7 @@ mod tests {
     use crate::dialogs::tests::Fixture;
 
     fn in_view(ui: &mut Simulator<'_, Message>, map: &str) -> bool {
-        ui.find(map)
-            .expect("the row is listed")
-            .visible_bounds()
-            .is_some()
+        ui.find(map).is_ok_and(|row| row.visible_bounds().is_some())
     }
 
     fn listing(count: usize) -> Fixture {
@@ -107,17 +93,13 @@ mod tests {
     }
 
     #[test]
-    fn map_chooser_lists_every_map_and_scrolls_to_the_last() {
+    fn map_chooser_builds_the_rows_in_view_and_scrolls_to_the_last() {
         let fixture = listing(300);
-        let maps = &fixture.session.wad_maps;
         fixture.simulate(Size::new(460., 520.), |mut ui| {
-            for map in maps {
-                assert!(ui.find(map.as_str()).is_ok(), "{map} is listed");
-            }
             assert!(in_view(&mut ui, "MAP01"), "the list opens at its first row");
             assert!(
-                !in_view(&mut ui, "MAP300"),
-                "the last row starts out of view"
+                ui.find("MAP300").is_err(),
+                "a row far below the window is not built"
             );
 
             let mut end = snap_to::<()>(MAP_LIST, RelativeOffset::END.into(), Animation::Instant);
@@ -127,6 +109,10 @@ mod tests {
                 in_view(&mut ui, "MAP300"),
                 "scrolling to the end reveals the last row"
             );
+            assert!(
+                ui.find("MAP01").is_err(),
+                "the first row is let go once it is far above"
+            );
         });
     }
 
@@ -135,10 +121,14 @@ mod tests {
         let fixture = listing(10);
         fixture.simulate(window_size(9), |mut ui| {
             let ninth = ui.find("MAP09").expect("the row is listed");
+            let (whole, shown) = (
+                ninth.bounds(),
+                ninth.visible_bounds().expect("the ninth row is in view"),
+            );
             assert_eq!(
-                ninth.visible_bounds(),
-                Some(ninth.bounds()),
-                "the ninth row shows whole"
+                (shown.y, shown.height),
+                (whole.y, whole.height),
+                "the ninth row shows at its full height"
             );
             assert!(
                 !in_view(&mut ui, "MAP10"),

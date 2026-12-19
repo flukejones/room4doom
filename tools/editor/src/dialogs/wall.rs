@@ -10,11 +10,10 @@ use iced::widget::{
     responsive, space,
 };
 use iced::{Border, ContentFit, Length, Point, Size, Theme};
+use ui_common::Element;
 use ui_common::draft::{NumberField, number_field};
 use ui_common::metrics::GAP;
-use ui_common::virtual_list::ListScroll;
-use ui_common::widgets::{label, tool_button};
-use ui_common::{Element, form};
+use ui_common::widgets::{Button, Field, List, TILE_SIZE, Tile};
 
 use editor_core::ArenaKey as _;
 
@@ -164,8 +163,8 @@ impl Form for WallDraft {
         format!("Wall editor · Line {}", self.edit.line.slot())
     }
 
-    fn view<'a>(&'a self, list: &'a ListScroll) -> Element<'a, DialogMessage> {
-        view(self, list)
+    fn view(&self) -> Element<'_, DialogMessage> {
+        view(self)
     }
 
     fn update(&mut self, cx: &mut Cx<'_>, control: Control) -> Reply {
@@ -178,10 +177,6 @@ impl Form for WallDraft {
 
     fn has_apply(&self) -> bool {
         true
-    }
-
-    fn active_entry(&self) -> Option<usize> {
-        self.active_index
     }
 
     fn commit(&mut self, cx: &mut Cx<'_>) -> Damage {
@@ -215,18 +210,17 @@ impl Form for WallDraft {
     }
 }
 
-fn view<'a>(wall: &'a WallDraft, scroll: &'a ListScroll) -> Element<'a, DialogMessage> {
-    let side = |back: bool, name: &'a str| {
-        tool_button(label(name).boxed(), wall.back == back)
-            .on_press(DialogMessage::from(Message::Side {
-                back,
-            }))
-            .boxed()
-    };
-    let mut sides = vec![side(false, "Front")];
-    if wall.has_back {
-        sides.push(side(true, "Back"));
-    }
+fn view(wall: &WallDraft) -> Element<'_, DialogMessage> {
+    let sides = [(false, "Front"), (true, "Back")]
+        .into_iter()
+        .filter(|(back, _)| wall.has_back || !back)
+        .map(|(back, name)| {
+            Button::tool(name, wall.back == back)
+                .on_press(DialogMessage::from(Message::Side {
+                    back,
+                }))
+                .boxed()
+        });
     let preview = responsive(move |bounds| elevation(wall, bounds)).boxed();
     let fields = FIELDS.map(|field| {
         let control = number_field(
@@ -236,15 +230,23 @@ fn view<'a>(wall: &'a WallDraft, scroll: &'a ListScroll) -> Element<'a, DialogMe
             move |delta| DialogMessage::from(Message::Step(field, delta)),
             DialogMessage::from(Message::Submit),
         );
-        form::field(field.label(), control)
+        Field::new(field.label(), control).boxed()
     });
     let editing = Column::with_children(iter::once(preview).chain(fields))
         .spacing(GAP)
         .width(Length::FillPortion(9))
         .height(Length::Fill);
-    let textures = asset_picker::grid(scroll, &wall.textures, wall.active_index, |index| {
-        DialogMessage::from(Message::Pick(index))
-    });
+    let entries = wall.textures.as_slice();
+    let active = wall.active_index;
+    let textures = List::grid(entries.len(), TILE_SIZE, move |index| {
+        let entry = &entries[index];
+        Tile::new(entry.thumb.as_ref(), entry.name.as_str())
+            .caption(format!("{}×{}", entry.tex_w, entry.tex_h))
+            .selected(active == Some(index))
+            .on_press(DialogMessage::from(Message::Pick(index)))
+            .boxed()
+    })
+    .reveal(active);
     let textures = Container::new(textures)
         .width(Length::FillPortion(11))
         .height(Length::Fill);

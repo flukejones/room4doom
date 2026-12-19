@@ -3,16 +3,16 @@
 use editor_core::LineFlags;
 use iced::Length;
 use iced::alignment::Vertical;
-use iced::widget::{Row, Widget as _};
-use ui_common::metrics::GAP;
-use ui_common::widgets::{button, checkbox, label, pick_list};
-use ui_common::{Element, form};
+use iced::widget::{Checkbox, PickList, Row, Text, TextInput, Widget as _};
+use ui_common::Element;
+use ui_common::metrics::{CHECKBOX_SIZE, CHECKBOX_SPACING, CONTROL_PADDING, FIELD_PADDING, GAP};
+use ui_common::widgets::{Button, Field, Section};
 
 use super::actions::{common_flag, lines};
-use super::{Choice, FieldKey, INLINE_SPACING, Message, Owner, SideField, browsed, input};
+use super::{Choice, FieldKey, Message, Owner, SideField};
 use crate::dialogs::asset_picker::actions::TexBrowseTarget;
 use crate::level_editor::state::TexSlot;
-use crate::tabs::map_editor::MapTab;
+use crate::tabs::map_editor::{INLINE_SPACING, MapTab};
 
 const FLAGS: [(&str, LineFlags); 8] = [
     ("Impassable", LineFlags::BLOCKING),
@@ -44,7 +44,10 @@ const TEXTURES: [(&str, SideField, TexSlot, TexSlot); 3] = [
 pub(super) fn view(tab: &MapTab) -> Option<Element<'_, Message>> {
     let (owner, lines) = lines(&tab.editor)?;
     let flags = Row::with_children(FLAGS.map(|(name, bit)| {
-        checkbox(name, common_flag(&lines, bit))
+        Checkbox::new(common_flag(&lines, bit))
+            .label(name)
+            .size(CHECKBOX_SIZE)
+            .spacing(CHECKBOX_SPACING)
             .on_toggle(move |on| Message::LineFlag(bit, on))
             .boxed()
     }))
@@ -60,50 +63,67 @@ pub(super) fn view(tab: &MapTab) -> Option<Element<'_, Message>> {
         .parse::<i32>()
         .ok();
     let selected = special.and_then(|value| specials.iter().find(|c| c.value == value));
-    let preset = pick_list(
-        specials,
-        selected,
-        |choice: &Choice| choice.label.clone(),
-        |choice: Choice| Message::LinePreset(choice.value),
-    )
-    .width(Length::Fill);
+    let preset = PickList::new(selected, specials, |choice: &Choice| choice.label.clone())
+        .on_select(|choice: Choice| Message::LinePreset(choice.value))
+        .padding(CONTROL_PADDING)
+        .width(Length::Fill);
+    let field = |key: FieldKey| {
+        TextInput::new("", tab.document.drafts.text(&owner, key))
+            .id(key.id())
+            .padding(FIELD_PADDING)
+            .on_input(move |text| key.input(text))
+            .on_submit(Message::Submit)
+            .boxed()
+    };
     let mut rows: Vec<Element<'_, Message>> = vec![
         flags.boxed(),
-        form::field("Special", input(tab, &owner, FieldKey::LineSpecial)),
-        form::field("Preset", preset.boxed()),
-        form::field("Tag", input(tab, &owner, FieldKey::LineTag)),
+        Field::new("Special", field(FieldKey::LineSpecial)).boxed(),
+        Field::new("Preset", preset.boxed()).boxed(),
+        Field::new("Tag", field(FieldKey::LineTag)).boxed(),
         side(tab, &owner, false),
     ];
     if lines.iter().any(|line| line.back.is_some()) {
         rows.push(side(tab, &owner, true));
     }
-    rows.push(button("Flip line").on_press(Message::FlipLine).boxed());
-    Some(form::section("Line", rows))
+    rows.push(Button::new("Flip line").on_press(Message::FlipLine).boxed());
+    Some(Section::new("Line", rows).boxed())
 }
 
 fn side<'a>(tab: &'a MapTab, owner: &Owner, back: bool) -> Element<'a, Message> {
-    let key = |part| FieldKey::Side {
-        back,
-        part,
+    let field = |part| {
+        let key = FieldKey::Side {
+            back,
+            part,
+        };
+        TextInput::new("", tab.document.drafts.text(owner, key))
+            .id(key.id())
+            .padding(FIELD_PADDING)
+            .on_input(move |text| key.input(text))
+            .on_submit(Message::Submit)
+            .boxed()
     };
     let mut rows: Vec<Element<'a, Message>> = TEXTURES
         .iter()
         .map(|&(name, part, front_slot, back_slot)| {
             let slot = if back { back_slot } else { front_slot };
-            form::field(
-                name,
-                browsed(tab, owner, key(part), TexBrowseTarget::LineSlot(slot)),
-            )
+            let browse = Button::new("…")
+                .on_press(Message::Browse(TexBrowseTarget::LineSlot(slot)))
+                .boxed();
+            let control = Row::with_children([field(part), browse])
+                .spacing(INLINE_SPACING)
+                .align_y(Vertical::Center)
+                .boxed();
+            Field::new(name, control).boxed()
         })
         .collect();
     let offsets = Row::with_children([
-        label("X").boxed(),
-        input(tab, owner, key(SideField::X)),
-        label("Y").boxed(),
-        input(tab, owner, key(SideField::Y)),
+        Text::new("X").boxed(),
+        field(SideField::X),
+        Text::new("Y").boxed(),
+        field(SideField::Y),
     ])
     .spacing(GAP)
     .align_y(Vertical::Center);
-    rows.push(form::field("Offsets", offsets.boxed()));
-    form::section(if back { "Back" } else { "Front" }, rows)
+    rows.push(Field::new("Offsets", offsets.boxed()).boxed());
+    Section::new(if back { "Back" } else { "Front" }, rows).boxed()
 }

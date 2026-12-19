@@ -5,7 +5,7 @@ use iced::widget::{Row, Widget as _, mouse_area};
 
 use super::Menu;
 use crate::overlay::dropdown;
-use crate::widgets::{label, tool_button};
+use crate::widgets::Button;
 
 pub fn menu_bar<'a, A: Clone, M: Clone + 'a>(
     menu: &'a Menu<A>,
@@ -20,9 +20,9 @@ pub fn menu_bar<'a, A: Clone, M: Clone + 'a>(
         .enumerate()
         .map(|(index, (title, entries))| {
             let selected = open == Some(index);
-            let text: Element<'a, M> = label(title.as_str()).boxed();
             let area = mouse_area(
-                tool_button(text, selected).on_press(on_open((!selected).then_some(index))),
+                Button::tool(title.as_str(), selected)
+                    .on_press(on_open((!selected).then_some(index))),
             );
             let trigger: Element<'a, M> = if open.is_some() && !selected {
                 area.on_enter(on_open(Some(index))).boxed()

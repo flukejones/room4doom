@@ -6,12 +6,12 @@ use std::rc::Rc;
 use editor_core::{EditorMap, import_wad_map};
 use iced::widget::canvas::{self, Cache, Canvas, Geometry, Path, Stroke};
 use iced::widget::image::{FilterMethod, Handle};
-use iced::widget::{Column, Widget as _, image, scrollable, space};
+use iced::widget::{Column, Scrollable, Text, Widget as _, image, space};
 use iced::{ContentFit, Length, Point, Rectangle, Renderer, Theme, mouse};
 use ui_common::Element;
 use ui_common::appearance::CanvasColors;
-use ui_common::metrics::GAP;
-use ui_common::widgets::{label, primary_button, scrollbar};
+use ui_common::metrics::{GAP, SCROLLBAR_SPACING};
+use ui_common::widgets::Button;
 
 use super::{Message, WadTab};
 
@@ -75,19 +75,20 @@ impl WadTab {
     pub(super) fn preview_view(&self) -> Element<'_, Message> {
         let mut rows: Vec<Element<'_, Message>> = Vec::with_capacity(3);
         if !self.preview.title.is_empty() {
-            rows.push(label(self.preview.title.as_str()).boxed());
+            rows.push(Text::new(self.preview.title.as_str()).boxed());
         }
         if self.selected_map.is_some() {
             rows.push(
-                primary_button("Edit Map")
+                Button::new("Edit Map")
+                    .primary()
                     .on_press(Message::EditMap)
                     .boxed(),
             );
         }
         rows.push(match &self.preview.content {
             Content::Empty => space().boxed(),
-            Content::Text(text) => scrollable(label(text.as_str()))
-                .direction(scrollbar())
+            Content::Text(text) => Scrollable::new(Text::new(text.as_str()))
+                .spacing(SCROLLBAR_SPACING)
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .boxed(),

@@ -3,16 +3,17 @@
 use editor_core::{PatchPlacement, TextureDef};
 use iced::Length;
 use iced::alignment::Vertical;
-use iced::widget::{Column, Row, Scrollable, Widget as _, space, text};
+use iced::widget::{
+    Column, Container, PickList, Row, Scrollable, Text, TextInput, Tooltip, Widget as _, container,
+    space, text,
+};
 use ui_common::Element;
 use ui_common::draft::number_field;
-use ui_common::form::{field, section};
-use ui_common::icons::{Icon, icon};
-use ui_common::metrics::{GAP, LABEL_WIDTH, NUMBER_FIELD_WIDTH, ROW_MIN, TEXT_SIZE};
-use ui_common::virtual_list::virtual_list;
-use ui_common::widgets::{
-    button, framed, label, pick_list, row_label, text_field, tool_button, tooltip,
+use ui_common::metrics::{
+    CONTROL_PADDING, FIELD_PADDING, GAP, LABEL_WIDTH, NUMBER_FIELD_WIDTH, SCROLLBAR_SPACING,
+    TIGHT_GAP, TOOLTIP_PADDING,
 };
+use ui_common::widgets::{self, Button, Icon, List, ListRow, Panel, Section};
 
 use super::preview::preview;
 use super::{EditAction, Field, Message, PATCH_NAME_FIELD, TEXTURE_LIST, TextureTab};
@@ -39,14 +40,14 @@ impl TextureTab {
         let assets = session.assets.as_ref();
         let def = self.current.and_then(|index| assets?.textures().get(index));
         let header = Row::with_children([
-            label("Texture editor").boxed(),
-            button("Undo")
+            Text::new("Texture editor").boxed(),
+            Button::new("Undo")
                 .on_press(Message::Edit(EditAction::Undo))
                 .boxed(),
-            button("Redo")
+            Button::new("Redo")
                 .on_press(Message::Edit(EditAction::Redo))
                 .boxed(),
-            button("Save project").on_press(Message::Save).boxed(),
+            Button::new("Save project").on_press(Message::Save).boxed(),
         ])
         .spacing(GAP)
         .align_y(Vertical::Center);
@@ -79,39 +80,33 @@ impl TextureTab {
         );
         let textures = assets.map_or(&[][..], EditorAssets::textures);
         let actions = Row::with_children([
-            button("New").on_press(Message::NewTexture).boxed(),
-            button("Duplicate")
+            Button::new("New").on_press(Message::NewTexture).boxed(),
+            Button::new("Duplicate")
                 .on_press(Message::DuplicateTexture)
                 .boxed(),
-            button("Delete").on_press(Message::DeleteTexture).boxed(),
+            Button::new("Delete")
+                .on_press(Message::DeleteTexture)
+                .boxed(),
         ])
         .spacing(GAP);
-        let list = virtual_list(
-            TEXTURE_LIST,
-            &self.texture_scroll,
-            textures.len(),
-            ROW_MIN,
-            move |index| {
-                tool_button(
-                    row_label(textures[index].name.as_str()).boxed(),
-                    self.current == Some(index),
-                )
-                .width(Length::Fill)
-                .height(Length::Fill)
+        let list = List::new(textures.len(), move |index| {
+            ListRow::new(textures[index].name.as_str())
+                .selected(self.current == Some(index))
                 .on_press(Message::Select(index))
                 .boxed()
-            },
-            Message::TexturesScrolled,
-        );
+        })
+        .id(TEXTURE_LIST)
+        .reveal(self.current);
         let content = Column::with_children([
-            label(title).boxed(),
+            Text::new(title).boxed(),
             actions.boxed(),
-            button("Animations…").on_press(Message::Animations).boxed(),
-            list,
+            Button::new("Animations…")
+                .on_press(Message::Animations)
+                .boxed(),
+            list.boxed(),
         ])
         .spacing(GAP);
-        framed(content.boxed())
-            .padding(GAP)
+        Panel::new(content.boxed())
             .width(LIST_WIDTH)
             .height(Length::Fill)
             .boxed()
@@ -122,40 +117,50 @@ impl TextureTab {
             || space().boxed(),
             |shown| preview(&shown.image, shown.size),
         );
-        framed(section("Texture preview", [canvas]))
-            .padding(GAP)
+        Panel::new(Section::new("Texture preview", [canvas]).boxed())
             .width(Length::Fill)
             .height(PREVIEW_HEIGHT)
             .boxed()
     }
 
     fn properties(&self) -> Element<'_, Message> {
-        let colormap = pick_list(
-            COLORMAPS,
-            Some(self.colormap),
-            |level| colormap_label(*level),
-            Message::Colormap,
-        );
-        let mut rows = vec![field("Colormap", colormap.boxed())];
+        let colormap = PickList::new(Some(self.colormap), COLORMAPS, |level| {
+            colormap_label(*level)
+        })
+        .on_select(Message::Colormap)
+        .padding(CONTROL_PADDING);
+        let mut rows = vec![widgets::Field::new("Colormap", colormap.boxed()).boxed()];
         for (name, key) in [("Width", Field::Width), ("Height", Field::Height)] {
-            rows.extend(self.number(key).map(|control| field(name, control)));
+            rows.extend(
+                self.number(key)
+                    .map(|control| widgets::Field::new(name, control).boxed()),
+            );
         }
-        rows.push(label(self.status.as_str()).style(text::secondary).boxed());
-        framed(section("Texture properties", rows))
-            .padding(GAP)
+        rows.push(
+            Text::new(self.status.as_str())
+                .style(text::secondary)
+                .boxed(),
+        );
+        Panel::new(Section::new("Texture properties", rows).boxed())
             .width(PROPERTIES_WIDTH)
             .height(Length::Fill)
             .boxed()
     }
 
     fn patches<'a>(&'a self, def: Option<&'a TextureDef>) -> Element<'a, Message> {
-        let name = text_field(PATCH_NAME_FIELD, "Patch name", self.patch_name.text())
+        let name = TextInput::new("Patch name", self.patch_name.text())
+            .id(PATCH_NAME_FIELD)
+            .padding(FIELD_PADDING)
             .on_input(Message::PatchNameInput)
             .on_submit(Message::PatchNameSubmit);
         let actions = Row::with_children([
-            button("Add patch").on_press(Message::AddPatch).boxed(),
-            button("Browse…").on_press(Message::BrowsePatches).boxed(),
-            button("Import PNG…").on_press(Message::ImportPng).boxed(),
+            Button::new("Add patch").on_press(Message::AddPatch).boxed(),
+            Button::new("Browse…")
+                .on_press(Message::BrowsePatches)
+                .boxed(),
+            Button::new("Import PNG…")
+                .on_press(Message::ImportPng)
+                .boxed(),
         ])
         .spacing(GAP);
         let patches = def.map_or(&[][..], |def| def.patches.as_slice());
@@ -165,16 +170,23 @@ impl TextureTab {
                 .enumerate()
                 .map(|(index, patch)| self.patch_row(index, patch)),
         )
-        .spacing(GAP / 2.)
+        .spacing(TIGHT_GAP)
         .width(Length::Fill);
-        let list: Scrollable<'a, Message, Column<Element<'a, Message>>> = Scrollable::new(rows)
+        let list = Scrollable::new(rows)
+            .spacing(SCROLLBAR_SPACING)
             .width(Length::Fill)
             .height(Length::Fill);
-        framed(section(
-            "Patches",
-            [field("Patch", name.boxed()), actions.boxed(), list.boxed()],
-        ))
-        .padding(GAP)
+        Panel::new(
+            Section::new(
+                "Patches",
+                [
+                    widgets::Field::new("Patch", name.boxed()).boxed(),
+                    actions.boxed(),
+                    list.boxed(),
+                ],
+            )
+            .boxed(),
+        )
         .width(Length::Fill)
         .height(Length::Fill)
         .boxed()
@@ -182,23 +194,26 @@ impl TextureTab {
 
     fn patch_row<'a>(&'a self, index: usize, patch: &'a PatchPlacement) -> Element<'a, Message> {
         let mut row = vec![
-            tool_button(
-                row_label(patch.patch.as_str()).boxed(),
-                self.selected_patch == Some(index),
-            )
-            .width(Length::Fill)
-            .on_press(Message::SelectPatch(index))
-            .boxed(),
+            ListRow::new(patch.patch.as_str())
+                .selected(self.selected_patch == Some(index))
+                .on_press(Message::SelectPatch(index))
+                .boxed(),
         ];
         for (name, origin) in [("X", Field::PatchX(index)), ("Y", Field::PatchY(index))] {
             if let Some(control) = self.number(origin) {
-                row.push(label(name).boxed());
+                row.push(Text::new(name).boxed());
                 row.push(control);
             }
         }
-        let delete = tool_button(icon(Icon::Trash, TEXT_SIZE, text::secondary), false)
-            .on_press(Message::DeletePatch(index));
-        row.push(tooltip(delete.boxed(), "Remove patch"));
+        row.push(
+            Tooltip::new(
+                Button::glyph(Icon::Trash).on_press(Message::DeletePatch(index)),
+                Container::new(Text::new("Remove patch"))
+                    .padding(TOOLTIP_PADDING)
+                    .style(container::rounded_box),
+            )
+            .boxed(),
+        );
         Row::with_children(row)
             .spacing(GAP)
             .width(Length::Fill)

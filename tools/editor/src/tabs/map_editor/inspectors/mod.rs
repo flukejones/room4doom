@@ -9,17 +9,16 @@ mod thing;
 
 use editor_core::{LineFlags, LineKey, SectorKey, SpecialDef, ThingFlags, ThingKey};
 use iced::Length;
-use iced::alignment::Vertical;
-use iced::widget::{self, Column, Row, Widget as _, scrollable};
+use iced::widget::{self, Column, Scrollable, Text, Widget as _};
+use ui_common::Element;
 use ui_common::appearance::CanvasColors;
 use ui_common::draft::DraftKey;
-use ui_common::metrics::GAP;
-use ui_common::widgets::{button, label, scrollbar, text_field};
-use ui_common::{Element, form};
+use ui_common::metrics::{GAP, SCROLLBAR_SPACING};
+use ui_common::widgets::Section;
 
+use super::MapTab;
 use super::overlays::TrimField;
 use super::toolbar::POLYGON_FIELD;
-use super::{INLINE_SPACING, MapTab};
 use crate::app::action::Action;
 use crate::app::session::Session;
 use crate::dialogs::asset_picker::actions::TexBrowseTarget;
@@ -402,8 +401,8 @@ pub(super) fn view<'a>(tab: &'a MapTab, session: &'a Session) -> Element<'a, Mes
         .spacing(GAP)
         .padding(GAP)
         .width(Length::Fill);
-    scrollable(column)
-        .direction(scrollbar())
+    Scrollable::new(column)
+        .spacing(SCROLLBAR_SPACING)
         .width(Length::Fill)
         .height(Length::Fill)
         .boxed()
@@ -415,38 +414,17 @@ fn missing<'a>(tab: &'a MapTab, session: &'a Session) -> Option<Element<'a, Mess
         return None;
     }
     let mut rows: Vec<Element<'a, Message>> = Vec::with_capacity(missing.len() + 2);
-    rows.push(label(format!("{} missing", missing.len())).boxed());
+    rows.push(Text::new(format!("{} missing", missing.len())).boxed());
     if let Some(map) = &tab.editor.map {
-        rows.push(label(format!("Map expects: {}", map.required_wads.join(", "))).boxed());
+        rows.push(Text::new(format!("Map expects: {}", map.required_wads.join(", "))).boxed());
     }
     rows.extend(missing.iter().map(|resource| {
-        label(format!(
+        Text::new(format!(
             "{} · {}",
             resource.name.to_dwd_field(),
             resource.kind.label()
         ))
         .boxed()
     }));
-    Some(form::section("Missing resources", rows))
-}
-
-fn input<'a>(tab: &'a MapTab, owner: &Owner, key: FieldKey) -> Element<'a, Message> {
-    text_field(key.id(), "", tab.document.drafts.text(owner, key))
-        .on_input(move |text| key.input(text))
-        .on_submit(Message::Submit)
-        .boxed()
-}
-
-/// A texture or flat field with the button that opens the asset picker for it.
-fn browsed<'a>(
-    tab: &'a MapTab,
-    owner: &Owner,
-    key: FieldKey,
-    target: TexBrowseTarget,
-) -> Element<'a, Message> {
-    let browse: Element<'a, Message> = button("…").on_press(Message::Browse(target)).boxed();
-    Row::with_children([input(tab, owner, key), browse])
-        .spacing(INLINE_SPACING)
-        .align_y(Vertical::Center)
-        .boxed()
+    Some(Section::new("Missing resources", rows).boxed())
 }

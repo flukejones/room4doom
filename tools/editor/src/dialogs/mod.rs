@@ -18,18 +18,15 @@ use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 use editor_core::NodesFormat;
-use iced::widget::scrollable::Viewport;
-use iced::widget::{self, Column, Widget as _, scrollable, space};
+use iced::widget::{self, Column, Container, Row, Text, Widget as _, space};
 use iced::{Length, Pixels, Point, Size, Task, window};
 use rfd::AsyncFileDialog;
 use serde::{Deserialize, Serialize};
 use ui_common::Element;
 use ui_common::appearance::CanvasColors;
 use ui_common::draft::{Draft, DraftKey};
-use ui_common::form::actions as form_actions;
 use ui_common::metrics::{DIALOG_TITLE_SIZE, GAP, PADDING};
-use ui_common::virtual_list::{ListScroll, scroll_to_index};
-use ui_common::widgets::{button, primary_button, scrollbar};
+use ui_common::widgets::Button;
 
 use crate::app::Message as AppMessage;
 use crate::app::action::Action;
@@ -125,7 +122,6 @@ pub(crate) enum Message {
         id: widget::Id,
         key: DraftKey,
     },
-    Scrolled(Viewport),
     Cancel,
     Apply,
     /// A file picked for the dialog opened as `generation`, over resources `resources`.
@@ -167,11 +163,6 @@ struct OpenDialog {
     /// The window's outer position, from its placement and `Moved` events.
     position: Option<Point>,
     generation: u64,
-    list: ListScroll,
-    /// Width of the list's last viewport; the grid's columns follow it.
-    list_width: f32,
-    /// Grid entry to scroll into view once the list reports its viewport.
-    reveal: Option<usize>,
 }
 
 pub(crate) struct Dialogs {
@@ -259,15 +250,12 @@ impl Dialogs {
         let generation = self.generation;
         self.open = Some(OpenDialog {
             title: form.title(),
-            reveal: form.active_entry(),
             form,
             document,
             window: None,
             display: None,
             position: None,
             generation,
-            list: ListScroll::default(),
-            list_width: 0.,
         });
         let main = self.main;
         let placed = window::position(main).then(move |position| {
@@ -310,8 +298,10 @@ impl Dialogs {
             Message::Draft {
                 id,
                 key,
-            } => self.draft(session, map, colours, &id, key),
-            Message::Scrolled(viewport) => self.scrolled(viewport),
+            } => {
+                self.draft(session, map, colours, &id, key);
+                Action::None
+            }
             Message::Cancel => Action::Task(self.close(session, map, colours, false)),
             Message::Apply => self.apply(session, map, colours),
             Message::Picked {
@@ -416,21 +406,19 @@ impl Dialogs {
         colours: &CanvasColors,
         control: Control,
     ) -> Action {
-        let before = self.active_entry();
         let Some(reply) = self.with_form(session, map, |form, cx| form.update(cx, control)) else {
             return Action::None;
         };
-        let action = match reply {
+        match reply {
             Reply::None => Action::None,
             Reply::Edited(damage, action) => {
                 map.apply(session, colours, damage);
                 action
             }
-            Reply::Run(command) => return self.run(session, map, colours, command),
-            Reply::Pick(target, name) => return self.pick(session, map, colours, target, name),
-            Reply::Browse(field) => return self.browse(session, field),
-        };
-        Action::batch([action, self.follow(before)])
+            Reply::Run(command) => self.run(session, map, colours, command),
+            Reply::Pick(target, name) => self.pick(session, map, colours, target, name),
+            Reply::Browse(field) => self.browse(session, field),
+        }
     }
 
     fn run(
@@ -489,15 +477,14 @@ impl Dialogs {
         colours: &CanvasColors,
         id: &widget::Id,
         key: DraftKey,
-    ) -> Action {
+    ) {
         if let DraftKey::Step(delta) = key {
             let damage = self.with_form(session, map, |form, cx| form.step(cx, id, delta));
             map.apply(session, colours, damage.unwrap_or(Damage::None));
-            return Action::None;
+            return;
         }
-        let before = self.active_entry();
         let Some(open) = self.current(session) else {
-            return Action::None;
+            return;
         };
         let form = open.form.as_mut();
         let walk = if key == DraftKey::Redo {
@@ -512,59 +499,6 @@ impl Dialogs {
         } else if form.text_draft(id).is_some_and(walk) {
             form.refilter(session);
         }
-        self.follow(before)
-    }
-
-    fn active_entry(&self) -> Option<usize> {
-        self.open.as_ref()?.form.active_entry()
-    }
-
-    fn follow(&mut self, before: Option<usize>) -> Action {
-        let Some(open) = &mut self.open else {
-            return Action::None;
-        };
-        let after = open.form.active_entry();
-        if after == before {
-            return Action::None;
-        }
-        open.reveal = after;
-        self.reveal()
-    }
-
-    fn reveal(&mut self) -> Action {
-        let Some(open) = &mut self.open else {
-            return Action::None;
-        };
-        let Some(index) = open.reveal else {
-            return Action::None;
-        };
-        if open.list_width <= 0. {
-            return Action::None;
-        }
-        open.reveal = None;
-        let row = index / asset_picker::columns(open.list_width);
-        Action::Task(scroll_to_index(
-            asset_picker::GRID,
-            &open.list,
-            row,
-            asset_picker::TILE_ROW,
-        ))
-    }
-
-    fn scrolled(&mut self, viewport: Viewport) -> Action {
-        let Some(open) = &mut self.open else {
-            return Action::None;
-        };
-        let width = viewport.bounds.width;
-        // A new column count moves every tile to another row.
-        if open.list_width > 0.
-            && asset_picker::columns(open.list_width) != asset_picker::columns(width)
-        {
-            open.reveal = open.form.active_entry();
-        }
-        open.list.on_scroll(viewport);
-        open.list_width = width;
-        self.reveal()
     }
 
     fn browse(&self, session: &Session, field: PathField) -> Action {
@@ -630,14 +564,15 @@ impl Dialogs {
         let Some(open) = &self.open else {
             return space().boxed();
         };
-        let heading = widget::text(open.title.as_str())
+        let heading = Text::new(open.title.as_str())
             .size(DIALOG_TITLE_SIZE)
             .line_height(Pixels(TITLE_HEIGHT));
-        let mut body = vec![heading.boxed(), open.form.view(&open.list)];
+        let mut body = vec![heading.boxed(), open.form.view()];
         if open.form.has_apply() {
-            let cancel = button("Cancel").on_press(Message::Cancel);
-            let apply = primary_button("Apply").on_press(Message::Apply);
-            body.push(form_actions([cancel.boxed(), apply.boxed()]));
+            let cancel = Button::new("Cancel").on_press(Message::Cancel);
+            let apply = Button::new("Apply").primary().on_press(Message::Apply);
+            let buttons = Row::with_children([cancel.boxed(), apply.boxed()]).spacing(GAP);
+            body.push(Container::new(buttons).align_right(Length::Fill).boxed());
         }
         Column::with_children(body)
             .spacing(GAP)
@@ -668,25 +603,11 @@ fn open_form(request: DialogRequest, cx: &mut Cx<'_>) -> Option<Box<dyn Form>> {
     })
 }
 
-/// A short form scrolls when the window is shorter than it.
-fn scrolling(content: Element<'_, Message>) -> Element<'_, Message> {
-    scrollable(content)
-        .direction(scrollbar())
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .boxed()
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::task::{Context, Poll, Waker};
-
     use editor_core::{ArenaKey as _, LineKey, import_wad_map};
-    use iced::{Settings, Theme};
     use iced_test::Simulator;
-    use iced_test::core::widget::Operation;
-    use iced_test::futures::futures::StreamExt as _;
-    use iced_test::runtime::{Action as Runtime, task};
+    use ui_common::window::app_settings;
     use wad::WadData;
 
     use super::geometry::clamp_to_display;
@@ -771,7 +692,7 @@ pub(crate) mod tests {
             inspect: impl FnOnce(Simulator<'_, Message>) -> R,
         ) -> R {
             inspect(Simulator::with_size(
-                Settings::default(),
+                app_settings(),
                 size,
                 self.dialogs.view(),
             ))
@@ -781,29 +702,6 @@ pub(crate) mod tests {
             self.simulate(size, |mut ui| ui.find(text).is_ok())
         }
 
-        /// Run `operations` on a fresh layout at `size`, draw once and send back what the dialog published.
-        pub(super) fn settle(
-            &mut self,
-            size: Size,
-            operations: Vec<Box<dyn Operation>>,
-        ) -> Vec<Action> {
-            let published = self.simulate(size, |mut ui| {
-                for mut operation in operations {
-                    ui.operate(operation.as_mut());
-                }
-                ui.draw(&Theme::Light);
-                ui.drain().collect::<Vec<_>>()
-            });
-            self.send_all(published)
-        }
-
-        pub(super) fn send_all(&mut self, messages: Vec<Message>) -> Vec<Action> {
-            messages
-                .into_iter()
-                .map(|message| self.send(message))
-                .collect()
-        }
-
         /// Type `value` into the wall editor's X offset without committing it.
         pub(super) fn type_offset(&mut self, value: i32) {
             self.send(Message::from(wall::Message::Input(
@@ -811,30 +709,6 @@ pub(crate) mod tests {
                 value.to_string(),
             )));
         }
-    }
-
-    /// The widget operations the tasks of `actions` run.
-    pub(super) fn operations(actions: impl IntoIterator<Item = Action>) -> Vec<Box<dyn Operation>> {
-        let mut pending: Vec<Action> = actions.into_iter().collect();
-        let mut found = Vec::new();
-        let mut context = Context::from_waker(Waker::noop());
-        while let Some(action) = pending.pop() {
-            match action {
-                Action::Task(task) => {
-                    let Some(mut stream) = task::into_stream(task) else {
-                        continue;
-                    };
-                    while let Poll::Ready(Some(step)) = stream.poll_next_unpin(&mut context) {
-                        if let Runtime::Widget(operation) = step {
-                            found.push(operation);
-                        }
-                    }
-                }
-                Action::Batch(actions) => pending.extend(actions),
-                _ => {}
-            }
-        }
-        found
     }
 
     /// A one-sided line of the open map: its key, front x offset and slot.

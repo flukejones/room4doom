@@ -16,9 +16,7 @@ use std::path::{Path, PathBuf};
 use editor_core::{AnimDef, Name8, PatchPlacement};
 use iced::widget;
 use iced::widget::image::Handle;
-use iced::widget::scrollable::Viewport;
 use ui_common::draft::{Draft, DraftKey, NumberField};
-use ui_common::virtual_list::ListScroll;
 
 use crate::app::action::Action;
 use crate::app::commands::AppCommand;
@@ -61,7 +59,6 @@ pub(crate) enum Message {
         lump: Name8,
     },
     Select(usize),
-    TexturesScrolled(Viewport),
     NewTexture,
     DuplicateTexture,
     DeleteTexture,
@@ -141,7 +138,6 @@ pub(crate) struct TextureTab {
     patch_name: Draft,
     status: String,
     preview: Option<Composite>,
-    texture_scroll: ListScroll,
 }
 
 impl Field {
@@ -171,7 +167,6 @@ impl Message {
                 | Self::Step(..)
                 | Self::Draft { .. }
                 | Self::PatchNameInput(_)
-                | Self::TexturesScrolled(_)
                 | Self::PreviewDrag(_)
                 | Self::PreviewRelease
         )
@@ -206,7 +201,6 @@ impl TextureTab {
             patch_name: Draft::new(String::new()),
             status: String::new(),
             preview: None,
-            texture_scroll: ListScroll::default(),
         }
     }
 
@@ -269,7 +263,6 @@ impl TextureTab {
                 lump,
             } => self.open_set(session, &wad, &lump),
             Message::Select(index) => self.select(Some(index)),
-            Message::TexturesScrolled(viewport) => self.texture_scroll.on_scroll(viewport),
             Message::NewTexture => self.new_texture(session, false),
             Message::DuplicateTexture => self.new_texture(session, true),
             Message::DeleteTexture => self.delete_texture(session),
@@ -320,7 +313,7 @@ impl TextureTab {
             Message::Nudge {
                 x,
                 y,
-            } => return self.nudge(session, x, y),
+            } => self.nudge(session, x, y),
             Message::Draft {
                 id,
                 key,

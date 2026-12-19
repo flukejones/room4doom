@@ -6,11 +6,10 @@ use editor_core::Name8;
 use iced::Length;
 use iced::alignment::Vertical;
 use iced::widget::image::Handle;
-use iced::widget::{Column, Row, Widget as _, text};
+use iced::widget::{Column, PickList, Row, Text, TextInput, Widget as _};
 use ui_common::Element;
-use ui_common::metrics::{GAP, ROW_MIN};
-use ui_common::virtual_list::{scroll_to_index, virtual_list};
-use ui_common::widgets::{label, pick_list, row_label, text_field, tool_button};
+use ui_common::metrics::{CONTROL_PADDING, FIELD_PADDING, GAP};
+use ui_common::widgets::{List, ListRow};
 use wad::WadData;
 
 use super::preview::Content;
@@ -73,13 +72,10 @@ impl WadTab {
             .collect();
     }
 
-    /// Scroll the selected lump into view when the filter shows it.
-    pub(super) fn reveal_lump(&self) -> Action {
-        self.selected_lump
-            .and_then(|selected| self.visible_lumps.iter().position(|&i| i == selected))
-            .map_or(Action::None, |row| {
-                Action::Task(scroll_to_index(LUMP_LIST, &self.lump_scroll, row, ROW_MIN))
-            })
+    /// The selected lump's row among those the filter shows, which are in WAD order.
+    pub(super) fn selected_row(&self) -> Option<usize> {
+        let selected = self.selected_lump?;
+        self.visible_lumps.binary_search(&selected).ok()
     }
 
     pub(super) fn select_lump(&mut self, index: usize) {
@@ -165,51 +161,37 @@ impl WadTab {
     }
 
     pub(super) fn lump_view(&self) -> Element<'_, Message> {
-        let filter = text_field(FILTER_FIELD, "Filter", &self.filter)
+        let filter = TextInput::new("Filter", &self.filter)
+            .id(FILTER_FIELD)
+            .padding(FIELD_PADDING)
             .on_input(Message::Filter)
             .boxed();
         let kind = Row::with_children([
-            label("Kind").boxed(),
-            pick_list(
-                KINDS,
-                Some(self.kind),
-                |kind| kind_label(*kind).to_owned(),
-                Message::Kind,
-            )
-            .boxed(),
+            Text::new("Kind").boxed(),
+            PickList::new(Some(self.kind), KINDS, |kind| kind_label(*kind).to_owned())
+                .on_select(Message::Kind)
+                .padding(CONTROL_PADDING)
+                .boxed(),
         ])
         .spacing(GAP)
         .align_y(Vertical::Center)
         .boxed();
-        let list = virtual_list(
-            LUMP_LIST,
-            &self.lump_scroll,
-            self.visible_lumps.len(),
-            ROW_MIN,
-            |row| self.lump_row(self.visible_lumps[row]),
-            Message::LumpsScrolled,
-        );
+        let list = List::new(self.visible_lumps.len(), move |row| {
+            let index = self.visible_lumps[row];
+            let lump = &self.lumps[index];
+            ListRow::new(lump.name.as_str())
+                .value(format!("{} B", lump.size))
+                .selected(self.selected_lump == Some(index))
+                .on_press(Message::Lump(index))
+                .boxed()
+        })
+        .id(LUMP_LIST)
+        .reveal(self.selected_row())
+        .boxed();
         Column::with_children([filter, kind, list])
             .spacing(GAP)
             .width(Length::Fill)
             .height(Length::Fill)
-            .boxed()
-    }
-
-    fn lump_row(&self, index: usize) -> Element<'_, Message> {
-        let row = &self.lumps[index];
-        let content = Row::with_children([
-            row_label(row.name.as_str()).boxed(),
-            label(format!("{} B", row.size))
-                .style(text::secondary)
-                .boxed(),
-        ])
-        .spacing(GAP)
-        .align_y(Vertical::Center);
-        tool_button(content.boxed(), self.selected_lump == Some(index))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .on_press(Message::Lump(index))
             .boxed()
     }
 }

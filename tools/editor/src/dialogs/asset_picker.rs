@@ -2,14 +2,13 @@
 
 pub(crate) mod actions;
 
-use iced::widget::image::{FilterMethod, Handle};
-use iced::widget::{self, Column, Image, Row, Widget as _, responsive, space, text};
-use iced::{ContentFit, Length};
+use iced::Length;
+use iced::widget::image::Handle;
+use iced::widget::{self, Column, TextInput, Widget as _};
+use ui_common::Element;
 use ui_common::draft::Draft;
-use ui_common::metrics::{GAP, SCROLLBAR_SPACING, SCROLLBAR_WIDTH};
-use ui_common::virtual_list::{ListScroll, virtual_list};
-use ui_common::widgets::{label, row_label, text_field, tool_button};
-use ui_common::{Element, form};
+use ui_common::metrics::{FIELD_PADDING, GAP};
+use ui_common::widgets::{Field, List, TILE_SIZE, Tile};
 
 use super::form::{Cx, Form, Reply};
 use super::{Control, DialogKind, Message as DialogMessage};
@@ -17,10 +16,7 @@ use crate::app::session::Session;
 use actions::TexBrowseTarget;
 
 const FILTER: widget::Id = widget::Id::new("dialog-asset-filter");
-pub(super) const GRID: widget::Id = widget::Id::new("dialog-asset-grid");
-const THUMB: f32 = 128.;
-const TILE_HEIGHT: f32 = 168.;
-pub(super) const TILE_ROW: f32 = TILE_HEIGHT + GAP;
+const GRID: widget::Id = widget::Id::new("dialog-asset-grid");
 
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
@@ -84,8 +80,8 @@ impl Form for AssetPickerDraft {
         actions::title(self.target).to_owned()
     }
 
-    fn view<'a>(&'a self, list: &'a ListScroll) -> Element<'a, DialogMessage> {
-        view(self, list)
+    fn view(&self) -> Element<'_, DialogMessage> {
+        view(self)
     }
 
     fn update(&mut self, cx: &mut Cx<'_>, control: Control) -> Reply {
@@ -104,10 +100,6 @@ impl Form for AssetPickerDraft {
         }
     }
 
-    fn active_entry(&self) -> Option<usize> {
-        self.active_index
-    }
-
     fn text_draft(&mut self, id: &widget::Id) -> Option<&mut Draft> {
         (*id == FILTER).then_some(&mut self.filter)
     }
@@ -117,82 +109,26 @@ impl Form for AssetPickerDraft {
     }
 }
 
-fn view<'a>(picker: &'a AssetPickerDraft, scroll: &'a ListScroll) -> Element<'a, DialogMessage> {
-    let filter = text_field(FILTER, "Filter", picker.filter.text())
+fn view(picker: &AssetPickerDraft) -> Element<'_, DialogMessage> {
+    let filter = TextInput::new("Filter", picker.filter.text())
+        .id(FILTER)
+        .padding(FIELD_PADDING)
         .on_input(|text| DialogMessage::from(Message::Filter(text)));
-    let assets = grid(scroll, &picker.entries, picker.active_index, |index| {
-        DialogMessage::from(Message::Pick(index))
-    });
-    Column::with_children([form::field("Filter", filter.boxed()), assets])
+    let entries = picker.entries.as_slice();
+    let active = picker.active_index;
+    let assets = List::grid(entries.len(), TILE_SIZE, move |index| {
+        let entry = &entries[index];
+        Tile::new(entry.thumb.as_ref(), entry.name.as_str())
+            .caption(format!("{}×{}", entry.tex_w, entry.tex_h))
+            .selected(active == Some(index))
+            .on_press(DialogMessage::from(Message::Pick(index)))
+            .boxed()
+    })
+    .id(GRID)
+    .reveal(active);
+    Column::with_children([Field::new("Filter", filter.boxed()).boxed(), assets.boxed()])
         .spacing(GAP)
         .height(Length::Fill)
-        .boxed()
-}
-
-pub(super) fn grid<'a>(
-    scroll: &'a ListScroll,
-    entries: &'a [GfxEntry],
-    active: Option<usize>,
-    pick: fn(usize) -> DialogMessage,
-) -> Element<'a, DialogMessage> {
-    responsive(move |size| {
-        let columns = columns(size.width);
-        virtual_list(
-            GRID,
-            scroll,
-            entries.len().div_ceil(columns),
-            TILE_ROW,
-            move |row| tiles(entries, row, columns, active, pick),
-            DialogMessage::Scrolled,
-        )
-    })
-    .boxed()
-}
-
-/// Tile columns that fit `width` beside the scrollbar's gutter.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "a window holds at most a few dozen tile columns"
-)]
-pub(super) fn columns(width: f32) -> usize {
-    let usable = (width - SCROLLBAR_WIDTH - SCROLLBAR_SPACING + GAP).max(0.);
-    ((usable / (THUMB + GAP)).floor() as usize).max(1)
-}
-
-fn tiles(
-    entries: &[GfxEntry],
-    row: usize,
-    columns: usize,
-    active: Option<usize>,
-    pick: fn(usize) -> DialogMessage,
-) -> Element<'_, DialogMessage> {
-    let first = row * columns;
-    let last = (first + columns).min(entries.len());
-    Row::with_children(
-        (first..last).map(|index| tile(&entries[index], active == Some(index), pick(index))),
-    )
-    .spacing(GAP)
-    .boxed()
-}
-
-fn tile(entry: &GfxEntry, selected: bool, press: DialogMessage) -> Element<'_, DialogMessage> {
-    let thumb: Element<'_, DialogMessage> = match &entry.thumb {
-        Some(handle) => Image::new(handle.clone())
-            .width(THUMB)
-            .height(THUMB)
-            .content_fit(ContentFit::Contain)
-            .filter_method(FilterMethod::Nearest)
-            .boxed(),
-        None => space().width(THUMB).height(THUMB).boxed(),
-    };
-    let size = label(format!("{}×{}", entry.tex_w, entry.tex_h)).style(text::secondary);
-    let content =
-        Column::with_children([thumb, row_label(entry.name.as_str()).boxed(), size.boxed()]);
-    tool_button(content.boxed(), selected)
-        .padding(0.)
-        .width(THUMB)
-        .height(TILE_HEIGHT)
-        .on_press(press)
         .boxed()
 }
 
@@ -202,9 +138,8 @@ mod tests {
     use ui_common::metrics::PADDING;
 
     use super::*;
-    use crate::app::action::Action;
     use crate::dialogs::DialogRequest;
-    use crate::dialogs::tests::{Fixture, operations};
+    use crate::dialogs::tests::Fixture;
     use crate::level_editor::state::TexSlot;
 
     #[test]
@@ -214,14 +149,19 @@ mod tests {
             fixture.session.ensure_assets(),
             "doom1.wad loads its textures"
         );
-        let assets = fixture.session.assets.as_ref().expect("ensured above");
-        let last = assets
-            .textures()
-            .last()
-            .expect("doom1.wad has textures")
-            .name
-            .as_str()
-            .to_owned();
+        let textures = fixture
+            .session
+            .assets
+            .as_ref()
+            .expect("ensured above")
+            .textures();
+        let [first, last] = [textures.first(), textures.last()].map(|texture| {
+            texture
+                .expect("doom1.wad has textures")
+                .name
+                .as_str()
+                .to_owned()
+        });
         fixture.open(DialogRequest::AssetPicker {
             target: TexBrowseTarget::LineSlot(TexSlot::FrontMid),
             current: Some(last.clone()),
@@ -238,50 +178,17 @@ mod tests {
             (size.height - bounds.y - bounds.height - PADDING).abs() < 1.,
             "the grid reaches the dialog's bottom padding: {bounds:?}"
         );
-        let revealed = fixture.settle(size, Vec::new());
-        let width = fixture
-            .dialogs
-            .open
-            .as_ref()
-            .expect("the picker is open")
-            .list_width;
-        // The grid lists "-" first, then every texture in order.
-        let second_row = fixture
-            .session
-            .assets
-            .as_ref()
-            .expect("ensured above")
-            .textures()[columns(width) - 1]
-            .name
-            .as_str()
-            .to_owned();
+        let (opened, top, narrowed) = fixture.simulate(size, |mut ui| {
+            let opened = ui.find(last.as_str()).is_ok();
+            let top = ui.find(first.as_str()).is_ok();
+            let mut ui = ui.resize(Size::new(560., 520.));
+            (opened, top, ui.find(last.as_str()).is_ok())
+        });
+        assert!(opened, "opening scrolls the wall's texture into view");
+        assert!(!top, "the grid's first rows are left unbuilt above it");
         assert!(
-            fixture.laid_out(size, &second_row),
-            "the grid reported its viewport"
-        );
-        assert!(
-            !fixture.laid_out(size, &last),
-            "the wall's texture starts below the first rows"
-        );
-        fixture.settle(size, operations(revealed));
-        assert!(
-            fixture.laid_out(size, &last),
-            "opening scrolls the wall's texture into view"
-        );
-
-        let narrow = Size::new(560., 520.);
-        let revealed = fixture.settle(narrow, Vec::new());
-        fixture.settle(narrow, operations(revealed));
-        assert!(
-            fixture.laid_out(narrow, &last),
+            narrowed,
             "a new column count scrolls the texture back into view"
-        );
-        let rescrolled = fixture.settle(narrow, Vec::new());
-        assert!(
-            rescrolled
-                .iter()
-                .all(|action| matches!(action, Action::None)),
-            "a scroll at the same column count stays where the user put it"
         );
 
         let grown = grid_bounds(&fixture, Size::new(1000., 800.));

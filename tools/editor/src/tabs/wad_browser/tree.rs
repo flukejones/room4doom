@@ -6,13 +6,10 @@ use std::path::{Path, PathBuf};
 
 use editor_core::{Project, load_map_ron};
 use iced::Length;
-use iced::alignment::Vertical;
-use iced::widget::{Column, Row, Widget as _, space, text};
+use iced::widget::{Column, Text, Widget as _};
 use ui_common::Element;
-use ui_common::icons::{Icon, icon};
-use ui_common::metrics::{GAP, ROW_MIN, TEXT_SIZE};
-use ui_common::virtual_list::virtual_list;
-use ui_common::widgets::{button, label, row_label, tool_button};
+use ui_common::metrics::GAP;
+use ui_common::widgets::{Button, Icon, List, ListRow};
 
 use super::preview::{Content, Wireframe};
 use super::{MapSource, Message, TREE_LIST, WadTab, lumps};
@@ -35,7 +32,7 @@ enum Leaf {
 pub(super) struct TreeNode {
     key: NodeKey,
     label: String,
-    depth: usize,
+    depth: u16,
     pub(super) expandable: bool,
     pub(super) expanded: bool,
     leaf: Option<Leaf>,
@@ -131,17 +128,32 @@ impl WadTab {
     }
 
     pub(super) fn tree_view(&self) -> Element<'_, Message> {
-        let list = virtual_list(
-            TREE_LIST,
-            &self.tree_scroll,
-            self.nodes.len(),
-            ROW_MIN,
-            |index| self.tree_row(index),
-            Message::TreeScrolled,
-        );
+        let list = List::new(self.nodes.len(), move |index| {
+            let node = &self.nodes[index];
+            let kind = if matches!(node.leaf, Some(Leaf::File(_))) {
+                Icon::FileGeneric
+            } else {
+                Icon::Folder
+            };
+            let row = ListRow::new(node.label.as_str())
+                .indent(node.depth)
+                .icon(kind)
+                .selected(self.selected_node == Some(index))
+                .on_press(Message::Node(index));
+            if node.expandable {
+                row.expander(node.expanded, Message::Toggle(index)).boxed()
+            } else {
+                row.leaf().boxed()
+            }
+        })
+        .id(TREE_LIST)
+        .reveal(self.selected_node)
+        .boxed();
         Column::with_children([
-            label("Project").boxed(),
-            button("Load PWAD…").on_press(Message::LoadPwad).boxed(),
+            Text::new("Project").boxed(),
+            Button::new("Load PWAD…")
+                .on_press(Message::LoadPwad)
+                .boxed(),
             list,
         ])
         .spacing(GAP)
@@ -149,51 +161,12 @@ impl WadTab {
         .height(Length::Fill)
         .boxed()
     }
-
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "tree depth is a handful of folder levels"
-    )]
-    fn tree_row(&self, index: usize) -> Element<'_, Message> {
-        let node = &self.nodes[index];
-        let toggle = if node.expandable {
-            let chevron = if node.expanded {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronRight
-            };
-            tool_button(icon(chevron, TEXT_SIZE, text::secondary), false)
-                .padding(0.)
-                .on_press(Message::Toggle(index))
-                .boxed()
-        } else {
-            space().width(TEXT_SIZE).boxed()
-        };
-        let kind = if matches!(node.leaf, Some(Leaf::File(_))) {
-            Icon::FileGeneric
-        } else {
-            Icon::Folder
-        };
-        let content = Row::with_children([
-            space().width(node.depth as f32 * GAP).boxed(),
-            toggle,
-            icon(kind, TEXT_SIZE, text::secondary),
-            row_label(node.label.as_str()).boxed(),
-        ])
-        .spacing(GAP / 2.)
-        .align_y(Vertical::Center);
-        tool_button(content.boxed(), self.selected_node == Some(index))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .on_press(Message::Node(index))
-            .boxed()
-    }
 }
 
 fn append_directory(
     nodes: &mut Vec<TreeNode>,
     dir: &Path,
-    depth: usize,
+    depth: u16,
     expanded: &HashSet<NodeKey>,
 ) {
     let entries = match fs::read_dir(dir) {

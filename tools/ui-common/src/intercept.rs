@@ -129,12 +129,11 @@ mod tests {
     use iced::event;
     use iced::keyboard::key::{NativeCode, Physical};
     use iced::keyboard::{Key, Location, Modifiers};
-    use iced::widget;
+    use iced::widget::{self, TextInput};
     use iced_test::selector::Target;
     use iced_test::simulator;
 
     use super::*;
-    use crate::widgets::text_field;
 
     const FIELD: widget::Id = widget::Id::new("intercepted-field");
 
@@ -158,7 +157,7 @@ mod tests {
 
     #[test]
     fn routed_chords_never_reach_the_focused_text_input() {
-        let field = text_field(FIELD, "", "").on_input(Msg::Input);
+        let field = TextInput::new("", "").id(FIELD).on_input(Msg::Input);
         let mut ui = simulator(intercept_keys(field.boxed(), undo));
         ui.click(FIELD).expect("the field is on screen");
         ui.typewrite("ab");

@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use argh::FromArgs;
 use simplelog::{ColorChoice, Config, LevelFilter, TermLogger, TerminalMode};
 use ui_common::appearance::clear_style;
+use ui_common::window::app_settings;
 
 use crate::app::EditorApp;
 
@@ -54,6 +55,7 @@ fn main() -> iced::Result {
         EditorApp::update,
         EditorApp::view,
     )
+    .settings(app_settings())
     .title(EditorApp::title)
     .theme(|app: &EditorApp, _| app.theme())
     .style(|_, theme| clear_style(theme))

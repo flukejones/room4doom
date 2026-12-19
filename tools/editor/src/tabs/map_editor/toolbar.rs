@@ -1,18 +1,15 @@
 //! The tool strip: select and draw tool lists, placement tools, render type and view controls.
 
-use iced::Length;
 use iced::alignment::Vertical;
-use iced::widget::{self, Column, Row, Widget as _, scrollable, text};
+use iced::widget::{self, Column, PickList, Row, Scrollable, Text, Widget as _, pick_list, text};
+use iced::{Border, Length, Theme};
 use ui_common::Element;
 use ui_common::appearance::CanvasColors;
 use ui_common::draft::number_field;
-use ui_common::icons::{Icon, icon};
-use ui_common::metrics::GAP;
-use ui_common::widgets::{
-    button, framed, label, pick_list, scrollbar, tool_button, tool_pick_list,
-};
+use ui_common::metrics::{ACTIVE_TOOL_BORDER, CONTROL_PADDING, GAP, SCROLLBAR_SPACING};
+use ui_common::widgets::{Button, Icon, Panel};
 
-use super::{INLINE_SPACING, MapCommand, MapTab, Message as MapMessage};
+use super::{MapCommand, MapTab, Message as MapMessage};
 use crate::app::action::Action;
 use crate::app::preferences::ToolbarPositionPref;
 use crate::app::session::Session;
@@ -22,7 +19,6 @@ use crate::level_editor::tool::{DrawShape, SelectMode, Tool};
 use crate::render::camera3d::Projection;
 
 pub(super) const POLYGON_FIELD: widget::Id = widget::Id::new("map-polygon-sides");
-const ICON_SIZE: f32 = 14.;
 const VERTICAL_WIDTH: f32 = 176.;
 const SELECT_TOOLS: &[(&str, Tool)] = &[
     ("Select", Tool::Select(SelectMode::All)),
@@ -81,20 +77,19 @@ pub(super) fn update(
     }
 }
 
-fn caption(name: &str, glyph: Icon) -> Element<'_, MapMessage> {
-    Row::with_children([icon(glyph, ICON_SIZE, text::default), label(name).boxed()])
-        .spacing(INLINE_SPACING)
-        .align_y(Vertical::Center)
-        .boxed()
+fn active_group(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
+    let style = pick_list::default(theme, status);
+    pick_list::Style {
+        border: Border {
+            color: theme.palette().primary.strong.color,
+            width: ACTIVE_TOOL_BORDER,
+            ..style.border
+        },
+        ..style
+    }
 }
 
-fn tool(name: &str, kind: Tool, glyph: Icon, current: Tool) -> Element<'_, MapMessage> {
-    tool_button(caption(name, glyph), kind == current)
-        .on_press(MapMessage::Command(MapCommand::ToolChanged(kind)))
-        .boxed()
-}
-
-/// The tools of `group`, showing the active tool when it is one of them, else `last`.
+/// The tools of `group`, showing the active tool when it is one of them, else `last`; bordered while it holds the active tool.
 fn tool_group(
     group: &'static [(&'static str, Tool)],
     last: Tool,
@@ -102,14 +97,18 @@ fn tool_group(
 ) -> Element<'static, MapMessage> {
     let active = group.iter().any(|&(_, kind)| kind == current);
     let shown = if active { current } else { last };
-    tool_pick_list(
-        group,
+    let list = PickList::new(
         group.iter().find(|&&(_, kind)| kind == shown),
+        group,
         |&(name, _): &(&str, Tool)| name.to_owned(),
-        |(_, kind)| MapMessage::Command(MapCommand::ToolChanged(kind)),
-        active,
     )
-    .boxed()
+    .on_select(|(_, kind)| MapMessage::Command(MapCommand::ToolChanged(kind)))
+    .padding(CONTROL_PADDING);
+    if active {
+        list.style(active_group).boxed()
+    } else {
+        list.boxed()
+    }
 }
 
 fn fill_label(fill: SectorFill) -> &'static str {
@@ -139,7 +138,7 @@ pub(super) fn view<'a>(tab: &'a MapTab, session: &Session) -> Element<'a, MapMes
     let vertical = session.prefs.toolbar_position == ToolbarPositionPref::Left;
     let current = tab.editor.tool;
     let mut edit = vec![
-        label("Edit").style(text::secondary).boxed(),
+        Text::new("Edit").style(text::secondary).boxed(),
         tool_group(DRAW_TOOLS, Tool::Draw(tab.last_shape), current),
     ];
     if current == Tool::Draw(DrawShape::Ngon) {
@@ -151,40 +150,46 @@ pub(super) fn view<'a>(tab: &'a MapTab, session: &Session) -> Element<'a, MapMes
             MapMessage::Toolbar(Message::PolygonSubmit),
         ));
     }
-    edit.extend(
-        PLACE_TOOLS
-            .iter()
-            .map(|&(name, kind, glyph)| tool(name, kind, glyph, current)),
+    edit.extend(PLACE_TOOLS.iter().map(|&(name, kind, glyph)| {
+        Button::tool(name, kind == current)
+            .icon(glyph)
+            .on_press(MapMessage::Command(MapCommand::ToolChanged(kind)))
+            .boxed()
+    }));
+    let fill = PickList::new(Some(tab.editor.sector_fill), FILLS, |fill: &SectorFill| {
+        fill_label(*fill).to_owned()
+    })
+    .on_select(|fill| MapMessage::Command(MapCommand::FillChanged(fill)))
+    .padding(CONTROL_PADDING);
+    let render = strip(
+        vec![Text::new("Render type").boxed(), fill.boxed()],
+        vertical,
     );
-    let fill = pick_list(
-        FILLS,
-        Some(tab.editor.sector_fill),
-        |fill: &SectorFill| fill_label(*fill).to_owned(),
-        |fill| MapMessage::Command(MapCommand::FillChanged(fill)),
-    );
-    let render = strip(vec![label("Render type").boxed(), fill.boxed()], vertical);
     let perspective = tab.editor.camera.projection() == Projection::Perspective;
     let items = vec![
         tool_group(SELECT_TOOLS, Tool::Select(tab.last_select), current),
-        framed(strip(edit, vertical)).boxed(),
-        tool("Test Map", Tool::Launch, Icon::PlayFilled, current),
+        Panel::group(strip(edit, vertical)).boxed(),
+        Button::tool("Test Map", current == Tool::Launch)
+            .icon(Icon::PlayFilled)
+            .on_press(MapMessage::Command(MapCommand::ToolChanged(Tool::Launch)))
+            .boxed(),
         render,
-        tool_button(label("Perspective").boxed(), perspective)
+        Button::tool("Perspective", perspective)
             .on_press(MapMessage::Command(MapCommand::ProjectionSelected(
                 !perspective,
             )))
             .boxed(),
-        button("Reset View")
+        Button::new("Reset View")
             .on_press(MapMessage::Command(MapCommand::ResetView))
             .boxed(),
-        button("Test BSP")
+        Button::new("Test BSP")
             .on_press(MapMessage::Toolbar(Message::TestBsp))
             .boxed(),
     ];
     let strip = strip(items, vertical);
     if vertical {
-        scrollable(strip)
-            .direction(scrollbar())
+        Scrollable::new(strip)
+            .spacing(SCROLLBAR_SPACING)
             .width(VERTICAL_WIDTH)
             .height(Length::Fill)
             .boxed()

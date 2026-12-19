@@ -6,16 +6,14 @@ use std::rc::Rc;
 use editor_core::NodesFormat;
 use iced::Length;
 use iced::alignment::Vertical;
-use iced::widget::{self, Column, Row, Widget as _};
+use iced::widget::{self, Column, PickList, Row, Scrollable, Text, TextInput, Widget as _};
+use ui_common::Element;
 use ui_common::draft::Draft;
-use ui_common::metrics::GAP;
-use ui_common::widgets::{button, label, pick_list, text_field};
-use ui_common::{Element, form};
-
-use ui_common::virtual_list::ListScroll;
+use ui_common::metrics::{CONTROL_PADDING, FIELD_PADDING, GAP, SCROLLBAR_SPACING};
+use ui_common::widgets::{Button, Field};
 
 use super::form::{Cx, Form, Reply};
-use super::{Control, DialogKind, Message as DialogMessage, NODES_FORMATS, PathField, scrolling};
+use super::{Control, DialogKind, Message as DialogMessage, NODES_FORMATS, PathField};
 use crate::app::action::Action;
 use crate::app::session::Session;
 use crate::defaults::launch_type_choices;
@@ -79,8 +77,12 @@ impl Form for ProjectSettingsDraft {
         "Project settings".to_owned()
     }
 
-    fn view<'a>(&'a self, _: &'a ListScroll) -> Element<'a, DialogMessage> {
-        scrolling(view(self))
+    fn view(&self) -> Element<'_, DialogMessage> {
+        Scrollable::new(view(self))
+            .spacing(SCROLLBAR_SPACING)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed()
     }
 
     fn update(&mut self, _: &mut Cx<'_>, control: Control) -> Reply {
@@ -138,39 +140,43 @@ fn apply(draft: &ProjectSettingsDraft, session: &mut Session) {
 
 fn view(draft: &ProjectSettingsDraft) -> Element<'_, DialogMessage> {
     if !draft.active {
-        return label("Open a project to edit its settings.").boxed();
+        return Text::new("Open a project to edit its settings.").boxed();
     }
-    let path = text_field(IWAD, "", draft.iwad_path.text())
+    let path = TextInput::new("", draft.iwad_path.text())
+        .id(IWAD)
+        .padding(FIELD_PADDING)
         .on_input(|text| DialogMessage::from(Message::Iwad(text)));
-    let browse = button("Browse IWAD…").on_press(DialogMessage::Control(Control::Browse(
+    let browse = Button::new("Browse IWAD…").on_press(DialogMessage::Control(Control::Browse(
         PathField::ProjectIwad,
     )));
     let iwad = Row::with_children([path.boxed(), browse.boxed()])
         .spacing(GAP)
         .align_y(Vertical::Center);
-    let nodes = pick_list(
-        NODES_FORMATS,
+    let nodes = PickList::new(
         NODES_FORMATS
             .iter()
             .find(|(format, _)| *format == draft.nodes_format)
             .copied(),
+        NODES_FORMATS,
         |(_, name): &(NodesFormat, &str)| (*name).to_owned(),
-        |(format, _)| DialogMessage::from(Message::Nodes(format)),
     )
+    .on_select(|(format, _)| DialogMessage::from(Message::Nodes(format)))
+    .padding(CONTROL_PADDING)
     .width(Length::Fill);
     let choices = &draft.launch_choices[..];
-    let launch = pick_list(
-        choices,
+    let launch = PickList::new(
         choices.iter().find(|(kind, _)| *kind == draft.launch_type),
+        choices,
         |(_, name): &(i32, String)| name.clone(),
-        |(kind, _)| DialogMessage::from(Message::LaunchType(kind)),
     )
+    .on_select(|(kind, _)| DialogMessage::from(Message::LaunchType(kind)))
+    .padding(CONTROL_PADDING)
     .width(Length::Fill);
     Column::with_children([
-        form::field("IWAD", iwad.boxed()),
-        form::field("Nodes", nodes.boxed()),
-        form::field("Launch type", launch.boxed()),
-        label(format!("Last map: {}", draft.last_map)).boxed(),
+        Field::new("IWAD", iwad.boxed()).boxed(),
+        Field::new("Nodes", nodes.boxed()).boxed(),
+        Field::new("Launch type", launch.boxed()).boxed(),
+        Text::new(format!("Last map: {}", draft.last_map)).boxed(),
     ])
     .spacing(GAP)
     .boxed()

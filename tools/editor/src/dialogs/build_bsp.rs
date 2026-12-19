@@ -2,15 +2,15 @@
 
 use std::ops::RangeInclusive;
 
-use iced::widget::{self, Column, Widget as _};
+use iced::Length;
+use iced::widget::{self, Checkbox, Column, Container, Scrollable, Widget as _};
+use ui_common::Element;
 use ui_common::draft::{NumberField, number_field};
-use ui_common::metrics::GAP;
-use ui_common::virtual_list::ListScroll;
-use ui_common::widgets::{checkbox, primary_button};
-use ui_common::{Element, form};
+use ui_common::metrics::{CHECKBOX_SIZE, CHECKBOX_SPACING, GAP, SCROLLBAR_SPACING};
+use ui_common::widgets::{Button, Field};
 
 use super::form::{Cx, Form, Reply};
-use super::{Control, DialogKind, Message as DialogMessage, scrolling};
+use super::{Control, DialogKind, Message as DialogMessage};
 use crate::app::commands::AppCommand;
 use crate::bsp_anim::{MAX_INTERVAL_MS, MIN_INTERVAL_MS};
 use crate::level_editor::state::Damage;
@@ -58,8 +58,12 @@ impl Form for BuildBspDraft {
         "Build BSP".to_owned()
     }
 
-    fn view<'a>(&'a self, _: &'a ListScroll) -> Element<'a, DialogMessage> {
-        scrolling(view(self))
+    fn view(&self) -> Element<'_, DialogMessage> {
+        Scrollable::new(view(self))
+            .spacing(SCROLLBAR_SPACING)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed()
     }
 
     fn update(&mut self, _: &mut Cx<'_>, control: Control) -> Reply {
@@ -118,13 +122,18 @@ fn view(draft: &BuildBspDraft) -> Element<'_, DialogMessage> {
         |delta| DialogMessage::from(Message::Step(delta)),
         DialogMessage::from(Message::Submit),
     );
-    let keep = checkbox("Keep all split planes", draft.keep_all)
+    let keep = Checkbox::new(draft.keep_all)
+        .label("Keep all split planes")
+        .size(CHECKBOX_SIZE)
+        .spacing(CHECKBOX_SPACING)
         .on_toggle(|keep| DialogMessage::from(Message::KeepAll(keep)));
-    let build = primary_button("Build").on_press(DialogMessage::from(Message::Build));
+    let build = Button::new("Build")
+        .primary()
+        .on_press(DialogMessage::from(Message::Build));
     Column::with_children([
-        form::field("Interval (ms)", interval),
+        Field::new("Interval (ms)", interval).boxed(),
         keep.boxed(),
-        form::actions([build.boxed()]),
+        Container::new(build).align_right(Length::Fill).boxed(),
     ])
     .spacing(GAP)
     .boxed()

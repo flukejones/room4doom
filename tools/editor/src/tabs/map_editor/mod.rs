@@ -466,8 +466,9 @@ mod tests {
     use iced::widget;
     use iced::widget::shader::{self, Program as _};
     use iced::{Event, Rectangle, Size, event, keyboard, mouse};
-    use iced_test::simulator;
+    use iced_test::Simulator;
     use ui_common::draft::DraftKey;
+    use ui_common::window::app_settings;
     use wad::WadData;
 
     use super::canvas::CanvasState;
@@ -709,7 +710,7 @@ mod tests {
 
     /// Click the pick list showing `face`, then its `row`; returns what the pick published.
     fn pick(view: Element<'_, Message>, face: &str, row: &str) -> Vec<Message> {
-        let mut ui = simulator(view);
+        let mut ui = Simulator::with_settings(app_settings(), view);
         ui.click(face).expect("a closed pick list shows its face");
         ui.click(row).expect("the open pick list shows the row");
         ui.into_messages().collect()
@@ -738,7 +739,7 @@ mod tests {
         let thing = Message::Command(MapCommand::ToolChanged(Tool::Thing));
         send(&mut tab, &mut session, thing);
         assert!(
-            simulator(toolbar::view(&tab, &session))
+            Simulator::with_settings(app_settings(), toolbar::view(&tab, &session))
                 .find("Triangle")
                 .is_ok(),
             "a group without the active tool shows its last-used one"

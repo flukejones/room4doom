@@ -2,14 +2,13 @@
 
 use crate::viewer::{Control, HoverKey, Layer, MapViewerApp, MouseButton};
 use glam::Vec2;
-use iced::alignment::Vertical;
 use iced::keyboard::{self, Modifiers};
 use iced::mouse::{self, Interaction, ScrollDelta};
 use iced::theme::Base as _;
 use iced::widget::text::LineHeight;
 use iced::widget::{
-    Canvas, Column, Container, Row, Scrollable, Stack, Widget as _, container, mouse_area, opaque,
-    sensor, text,
+    Canvas, Checkbox, Column, Container, PickList, Row, Scrollable, Stack, Text, Widget as _,
+    container, mouse_area, opaque, sensor,
 };
 use iced::{
     Event, Length, Point, Size, Subscription, Task, Theme, Vector, clipboard, event, theme, window,
@@ -19,13 +18,14 @@ use std::cell::Cell;
 use std::iter;
 use ui_common::Element;
 use ui_common::appearance::{CanvasColors, system_modes};
-use ui_common::form::section;
-use ui_common::icons::{Icon, icon};
-use ui_common::metrics::{CHECKBOX_SPACING, DIALOG_TITLE_SIZE, GAP, LINE_HEIGHT};
+use ui_common::metrics::{
+    BAR_PADDING, CHECKBOX_SIZE, CHECKBOX_SPACING, CONTROL_PADDING, DIALOG_TITLE_SIZE, GAP,
+    SCROLLBAR_SPACING,
+};
 #[cfg(target_os = "macos")]
 use ui_common::pinch::Pinch;
-use ui_common::widgets::{button, checkbox, label, pick_list, scrollbar, tool_button};
-use ui_common::window::settings as window_settings;
+use ui_common::widgets::{Button, Icon, Section};
+use ui_common::window::{app_settings, settings as window_settings};
 
 const HELP: &str = "Middle/Alt+drag or two-finger scroll: pan\nWheel, Ctrl+scroll or pinch: zoom\nDrag: rectangle query · Click: pin subsector\nCmd/Ctrl+drag: line probe\nCmd/Ctrl+click: sector query\nQueries print and copy to clipboard.";
 const WINDOW_SIZE: Size = Size::new(1280., 800.);
@@ -267,16 +267,17 @@ fn subscription(viewer: &Viewer) -> Subscription<Message> {
 }
 
 fn theme_picker(viewer: &Viewer) -> Element<'_, Message> {
-    pick_list(
-        viewer.themes.as_slice(),
+    PickList::new(
         Some(&viewer.theme),
+        viewer.themes.as_slice(),
         |choice: &Option<Theme>| {
             choice
                 .as_ref()
                 .map_or_else(|| "System".to_owned(), Theme::to_string)
         },
-        Message::Theme,
     )
+    .on_select(Message::Theme)
+    .padding(CONTROL_PADDING)
     .width(Length::Fill)
     .boxed()
 }
@@ -284,51 +285,60 @@ fn theme_picker(viewer: &Viewer) -> Element<'_, Message> {
 fn sidebar(viewer: &Viewer) -> Element<'_, Message> {
     let app = &viewer.app;
     let mut rows: Vec<Element<'_, Message>> = vec![
-        label(app.data.map_name.as_str())
+        Text::new(app.data.map_name.as_str())
             .size(DIALOG_TITLE_SIZE)
             .line_height(LineHeight::default())
             .boxed(),
-        label(viewer.summary.as_str()).boxed(),
+        Text::new(viewer.summary.as_str()).boxed(),
     ];
-    rows.push(section(
-        "Layers",
-        Layer::ALL.map(|layer| {
-            checkbox(layer.label(), app.layer_enabled(layer))
-                .on_toggle(move |_| Message::Control(Control::Layer(layer)))
-                .boxed()
-        }),
-    ));
     rows.push(
-        button("Fit map")
+        Section::new(
+            "Layers",
+            Layer::ALL.map(|layer| {
+                Checkbox::new(app.layer_enabled(layer))
+                    .label(layer.label())
+                    .size(CHECKBOX_SIZE)
+                    .spacing(CHECKBOX_SPACING)
+                    .on_toggle(move |_| Message::Control(Control::Layer(layer)))
+                    .boxed()
+            }),
+        )
+        .boxed(),
+    );
+    rows.push(
+        Button::new("Fit map")
             .on_press(Message::Control(Control::Fit))
             .boxed(),
     );
-    rows.push(section("Theme", [theme_picker(viewer)]));
+    rows.push(Section::new("Theme", [theme_picker(viewer)]).boxed());
     let mut selected = Vec::new();
     if app.pinned() {
         selected.push(
-            button("Unpin selection")
+            Button::new("Unpin selection")
                 .on_press(Message::Control(Control::Unpin))
                 .boxed(),
         );
     }
-    selected.push(label(viewer.selection.as_str()).boxed());
-    rows.push(section(
-        if app.pinned() {
-            "Selected (pinned)"
-        } else {
-            "Selected"
-        },
-        selected,
-    ));
+    selected.push(Text::new(viewer.selection.as_str()).boxed());
+    rows.push(
+        Section::new(
+            if app.pinned() {
+                "Selected (pinned)"
+            } else {
+                "Selected"
+            },
+            selected,
+        )
+        .boxed(),
+    );
     let content = Column::with_children(rows)
         .spacing(GAP)
         .padding(GAP)
         .width(Length::Fill);
-    let scroll: Scrollable<'_, Message, Column<Element<'_, Message>>, Theme> =
-        Scrollable::with_direction(content, scrollbar())
-            .width(Length::Fill)
-            .height(Length::Fill);
+    let scroll = Scrollable::new(content)
+        .spacing(SCROLLBAR_SPACING)
+        .width(Length::Fill)
+        .height(Length::Fill);
     Container::new(scroll.boxed())
         .width(SIDEBAR_WIDTH)
         .height(Length::Fill)
@@ -342,21 +352,18 @@ fn help(expanded: bool) -> Element<'static, Message> {
     } else {
         Icon::ChevronRight
     };
-    let toggle = Row::with_children([
-        icon(chevron, LINE_HEIGHT, text::default),
-        label("Help").boxed(),
-    ])
-    .spacing(CHECKBOX_SPACING)
-    .align_y(Vertical::Center);
     let mut rows = vec![
-        tool_button(toggle.boxed(), false)
+        Button::tool("Help", false)
+            .icon(chevron)
             .on_press(Message::ToggleHelp)
             .boxed(),
     ];
     if expanded {
-        let text: Scrollable<'static, Message, Element<'static, Message>, Theme> =
-            Scrollable::with_direction(label(HELP).boxed(), scrollbar());
-        rows.push(text.boxed());
+        rows.push(
+            Scrollable::new(Text::new(HELP))
+                .spacing(SCROLLBAR_SPACING)
+                .boxed(),
+        );
     }
     let panel: Container<'static, Column<Element<'static, Message>>, Theme> =
         Container::new(Column::with_children(rows).spacing(GAP))
@@ -397,8 +404,8 @@ fn map_canvas(viewer: &Viewer) -> Element<'_, Message> {
 }
 
 fn footer(hover: &str) -> Element<'_, Message> {
-    Container::new(label(hover.trim_end()))
-        .padding([GAP / 2., GAP])
+    Container::new(Text::new(hover.trim_end()))
+        .padding(BAR_PADDING)
         .width(Length::Fill)
         .height(FOOTER_HEIGHT)
         .clip(true)
@@ -422,6 +429,7 @@ pub fn run(app: MapViewerApp) -> iced::Result {
         update,
         view,
     )
+    .settings(app_settings())
     .window(window_settings(WINDOW_SIZE, None))
     .title(|viewer: &Viewer| viewer.title.clone())
     .subscription(subscription)

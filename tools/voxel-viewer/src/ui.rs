@@ -1,14 +1,13 @@
 //! Iced window, controls and bounded frame presentation.
 
 use crate::renderer::{H, Scene, W};
-use iced::alignment::Vertical;
 use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key};
 use iced::mouse::{self, ScrollDelta};
 use iced::theme::Base as _;
 use iced::widget::image::{FilterMethod, Handle};
 use iced::widget::{
-    Column, Container, Image, Row, Widget as _, container, mouse_area, space, text,
+    Column, Container, Image, Row, Text, Widget as _, container, mouse_area, space, text,
 };
 use iced::{
     ContentFit, Event, Length, Point, Settings, Size, Subscription, Task, Theme, event, theme,
@@ -19,10 +18,9 @@ use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use ui_common::Element;
 use ui_common::appearance::{CanvasColors, system_modes};
-use ui_common::icons::{Icon, icon};
-use ui_common::metrics::{CHECKBOX_SPACING, CONTROL_HEIGHT, GAP, LINE_HEIGHT};
-use ui_common::widgets::{label, tool_button};
-use ui_common::window::settings as window_settings;
+use ui_common::metrics::{CONTROL_HEIGHT, GAP, LINE_HEIGHT};
+use ui_common::widgets::{Button, Icon};
+use ui_common::window::{app_settings, settings as window_settings};
 
 const HINT: &str = "Drag: rotate · Scroll: zoom / slice · Arrows: pan · S/W/D/R: modes";
 const DEFAULT_TITLE: &str = "Voxel Viewer";
@@ -359,23 +357,21 @@ fn window_size() -> Size {
     Size::new(frame.width, frame.height + BAR_HEIGHT + HINT_HEIGHT)
 }
 
-fn mode_button<'a>(glyph: Icon, name: &'a str, key: &'static str) -> Element<'a, Message> {
-    let content =
-        Row::with_children([icon(glyph, LINE_HEIGHT, text::default), label(name).boxed()])
-            .spacing(CHECKBOX_SPACING)
-            .align_y(Vertical::Center);
-    tool_button(content.boxed(), false)
-        .on_press(Message::Key(key))
-        .boxed()
-}
-
 fn controls<'a>() -> Element<'a, Message> {
-    let buttons = Row::with_children([
-        mode_button(Icon::Box, "Slices / Direct", "s"),
-        mode_button(Icon::Wireframe, "Wireframe", "w"),
-        mode_button(Icon::Image, "Single slice", "d"),
-        mode_button(Icon::RotateCw, "Auto rotate", "r"),
-    ])
+    let buttons = Row::with_children(
+        [
+            (Icon::Box, "Slices / Direct", "s"),
+            (Icon::Wireframe, "Wireframe", "w"),
+            (Icon::Image, "Single slice", "d"),
+            (Icon::RotateCw, "Auto rotate", "r"),
+        ]
+        .map(|(icon, name, key)| {
+            Button::tool(name, false)
+                .icon(icon)
+                .on_press(Message::Key(key))
+                .boxed()
+        }),
+    )
     .spacing(GAP);
     Container::new(buttons.boxed())
         .padding(GAP)
@@ -385,7 +381,7 @@ fn controls<'a>() -> Element<'a, Message> {
 }
 
 fn hint<'a>() -> Element<'a, Message> {
-    Container::new(label(HINT).style(text::secondary))
+    Container::new(Text::new(HINT).style(text::secondary))
         .padding(GAP)
         .width(Length::Fill)
         .style(container::rounded_box)
@@ -423,7 +419,7 @@ pub(crate) fn run(scene: Scene, benchmark: bool) -> iced::Result {
     )
     .settings(Settings {
         vsync: !benchmark,
-        ..Settings::default()
+        ..app_settings()
     })
     .window(window_settings(window_size(), None))
     .title(|viewer: &Viewer| viewer.title.clone())

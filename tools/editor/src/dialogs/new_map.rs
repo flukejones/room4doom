@@ -1,15 +1,14 @@
 //! New map naming and creation.
 
-use iced::widget::{self, Column, Widget as _};
+use iced::Length;
+use iced::widget::{self, Column, Container, Scrollable, TextInput, Widget as _};
+use ui_common::Element;
 use ui_common::draft::Draft;
-use ui_common::metrics::GAP;
-use ui_common::widgets::{primary_button, text_field};
-use ui_common::{Element, form};
-
-use ui_common::virtual_list::ListScroll;
+use ui_common::metrics::{FIELD_PADDING, GAP, SCROLLBAR_SPACING};
+use ui_common::widgets::{Button, Field};
 
 use super::form::{Cx, Form, Reply};
-use super::{Control, DialogKind, Message as DialogMessage, scrolling};
+use super::{Control, DialogKind, Message as DialogMessage};
 use crate::app::commands::AppCommand;
 
 const NAME: widget::Id = widget::Id::new("dialog-new-map-name");
@@ -48,8 +47,12 @@ impl Form for NewMapDraft {
         "New map".to_owned()
     }
 
-    fn view<'a>(&'a self, _: &'a ListScroll) -> Element<'a, DialogMessage> {
-        scrolling(view(self))
+    fn view(&self) -> Element<'_, DialogMessage> {
+        Scrollable::new(view(self))
+            .spacing(SCROLLBAR_SPACING)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed()
     }
 
     fn update(&mut self, _: &mut Cx<'_>, control: Control) -> Reply {
@@ -71,13 +74,17 @@ impl Form for NewMapDraft {
 }
 
 fn view(draft: &NewMapDraft) -> Element<'_, DialogMessage> {
-    let name = text_field(NAME, "", draft.name.text())
+    let name = TextInput::new("", draft.name.text())
+        .id(NAME)
+        .padding(FIELD_PADDING)
         .on_input(|text| DialogMessage::from(Message::Name(text)))
         .on_submit(DialogMessage::from(Message::Create));
-    let create = primary_button("Create map").on_press(DialogMessage::from(Message::Create));
+    let create = Button::new("Create map")
+        .primary()
+        .on_press(DialogMessage::from(Message::Create));
     Column::with_children([
-        form::field("Name", name.boxed()),
-        form::actions([create.boxed()]),
+        Field::new("Name", name.boxed()).boxed(),
+        Container::new(create).align_right(Length::Fill).boxed(),
     ])
     .spacing(GAP)
     .boxed()

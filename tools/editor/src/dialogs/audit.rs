@@ -3,19 +3,16 @@
 pub(crate) mod actions;
 
 use iced::Length;
-use iced::widget::{self, Column, Widget as _};
+use iced::widget::{Column, Widget as _};
 use ui_common::Element;
-use ui_common::metrics::{GAP, ROW_MIN};
-use ui_common::virtual_list::{ListScroll, virtual_list};
-use ui_common::widgets::{button, row_label, tool_button};
+use ui_common::metrics::GAP;
+use ui_common::widgets::{Button, List, ListRow};
 
 use super::form::{Cx, Form, Reply};
 use super::{Control, DialogKind, Message as DialogMessage};
 use crate::app::action::Action;
 use crate::level_editor::LevelEditorState;
 use actions::AuditTarget;
-
-const ISSUES: widget::Id = widget::Id::new("dialog-audit-issues");
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Message {
@@ -55,8 +52,8 @@ impl Form for AuditDraft {
         "Map audit".to_owned()
     }
 
-    fn view<'a>(&'a self, list: &'a ListScroll) -> Element<'a, DialogMessage> {
-        view(self, list)
+    fn view(&self) -> Element<'_, DialogMessage> {
+        view(self)
     }
 
     fn update(&mut self, cx: &mut Cx<'_>, control: Control) -> Reply {
@@ -80,24 +77,15 @@ impl Form for AuditDraft {
     }
 }
 
-fn view<'a>(audit: &'a AuditDraft, scroll: &'a ListScroll) -> Element<'a, DialogMessage> {
-    let rescan = button("Rescan").on_press(DialogMessage::from(Message::Rescan));
+fn view(audit: &AuditDraft) -> Element<'_, DialogMessage> {
+    let rescan = Button::new("Rescan").on_press(DialogMessage::from(Message::Rescan));
     let issues = audit.issues.as_slice();
-    let list = virtual_list(
-        ISSUES,
-        scroll,
-        issues.len(),
-        ROW_MIN,
-        move |index| {
-            tool_button(row_label(issues[index].as_str()).boxed(), false)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .on_press(DialogMessage::from(Message::Jump(index)))
-                .boxed()
-        },
-        DialogMessage::Scrolled,
-    );
-    Column::with_children([rescan.boxed(), list])
+    let list = List::new(issues.len(), move |index| {
+        ListRow::new(issues[index].as_str())
+            .on_press(DialogMessage::from(Message::Jump(index)))
+            .boxed()
+    });
+    Column::with_children([rescan.boxed(), list.boxed()])
         .spacing(GAP)
         .height(Length::Fill)
         .boxed()

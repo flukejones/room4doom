@@ -9,11 +9,15 @@ use iced::advanced::widget::{Meta, Tree, tree};
 use iced::advanced::{Renderer as _, Widget};
 use iced::mouse;
 use iced::widget::canvas::{Cache, Path, Stroke};
-use iced::widget::{Widget as _, text};
-use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
+use iced::widget::text;
+use iced::{Color, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
+
+use crate::metrics::ICON_SIZE;
 
 const GRID: f32 = 24.;
 const STROKE_WIDTH: f32 = 1.5;
+
+type Key = (Icon, Color);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -31,11 +35,9 @@ pub enum Icon {
     Check,
 }
 
-type Key = (Icon, f32, Color);
-
-struct Glyph {
+/// An icon stroked in the surrounding text colour.
+pub struct Glyph {
     icon: Icon,
-    size: f32,
     style: fn(&Theme) -> text::Style,
 }
 
@@ -45,21 +47,27 @@ struct State {
     key: Cell<Option<Key>>,
 }
 
-/// Strokes in an Iced text style's colour; `text::default` inherits the surrounding text colour.
-pub fn icon<'a, M>(icon: Icon, size: f32, style: fn(&Theme) -> text::Style) -> Element<'a, M> {
-    Glyph {
-        icon,
-        size,
-        style,
+impl Glyph {
+    pub fn new(icon: Icon) -> Self {
+        Self {
+            icon,
+            style: text::default,
+        }
     }
-    .boxed()
+
+    /// Stroke in the theme's secondary text colour instead.
+    #[must_use]
+    pub fn secondary(mut self) -> Self {
+        self.style = text::secondary;
+        self
+    }
 }
 
 impl Meta for Glyph {}
 
 impl<M> Widget<M, Theme, Renderer> for Glyph {
     fn size(&self) -> Size<Length> {
-        Size::new(Length::Fixed(self.size), Length::Fixed(self.size))
+        Size::new(Length::Fixed(ICON_SIZE), Length::Fixed(ICON_SIZE))
     }
 
     fn tag(&self) -> tree::Tag {
@@ -71,7 +79,7 @@ impl<M> Widget<M, Theme, Renderer> for Glyph {
     }
 
     fn layout(&mut self, tree: &mut Tree, _: &Renderer, limits: &Limits) {
-        tree.size = limits.resolve(self.size, self.size, Size::ZERO);
+        tree.size = limits.resolve(ICON_SIZE, ICON_SIZE, Size::ZERO);
     }
 
     fn draw(
@@ -86,12 +94,12 @@ impl<M> Widget<M, Theme, Renderer> for Glyph {
     ) {
         let state = tree.state.downcast_ref::<State>();
         let color = (self.style)(theme).color.unwrap_or(style.text_color);
-        let key = (self.icon, self.size, color);
+        let key = (self.icon, color);
         if state.key.replace(Some(key)) != Some(key) {
             state.cache.clear();
         }
         let bounds = layout.bounds();
-        let scale = self.size / GRID;
+        let scale = ICON_SIZE / GRID;
         let stroke = Stroke::default().with_color(color).with_width(STROKE_WIDTH);
         let geometry = state.cache.draw(renderer, bounds.size(), |frame| {
             for points in self.icon.strokes() {

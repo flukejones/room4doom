@@ -1,9 +1,8 @@
-//! What an open dialog's form does for the host that owns its window, list and lifetime.
+//! What an open dialog's form does for the host that owns its window and lifetime.
 
 use iced::{Size, widget};
 use ui_common::Element;
 use ui_common::draft::{Draft, NumberField};
-use ui_common::virtual_list::ListScroll;
 
 use super::asset_picker::actions::TexBrowseTarget;
 use super::{Control, DialogKind, Message, PathField};
@@ -35,7 +34,7 @@ pub(super) trait Form {
 
     fn title(&self) -> String;
 
-    fn view<'a>(&'a self, list: &'a ListScroll) -> Element<'a, Message>;
+    fn view(&self) -> Element<'_, Message>;
 
     /// A control of another dialog leaves the form alone.
     fn update(&mut self, cx: &mut Cx<'_>, control: Control) -> Reply;
@@ -46,11 +45,6 @@ pub(super) trait Form {
 
     /// Size that shows the whole form, overriding any saved size.
     fn fitted_size(&self) -> Option<Size> {
-        None
-    }
-
-    /// The grid entry to keep in view.
-    fn active_entry(&self) -> Option<usize> {
         None
     }
 

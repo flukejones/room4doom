@@ -2,13 +2,13 @@
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::image::Handle;
-use iced::widget::{self, Column, Container, Image, Row, Widget as _, opaque, pin};
+use iced::widget::{self, Column, Container, Image, Row, Text, Widget as _, opaque, pin};
 use iced::{Length, Point};
+use ui_common::Element;
 use ui_common::appearance::CanvasColors;
 use ui_common::draft::{NumberField, number_field};
 use ui_common::metrics::GAP;
-use ui_common::widgets::{button, label, primary_button, surface, tool_button};
-use ui_common::{Element, form};
+use ui_common::widgets::{Button, Field, Panel};
 
 use super::preview::{Card, WallSide};
 use super::{MapCommand, MapTab, Message as MapMessage, Trim};
@@ -168,7 +168,7 @@ fn card(card: &Card) -> Element<'static, MapMessage> {
             .spacing(GAP)
             .boxed(),
     };
-    surface(content).padding(GAP).boxed()
+    Panel::card(content).boxed()
 }
 
 /// `at` pulled back so a panel of `extent` stays inside the canvas.
@@ -213,74 +213,77 @@ fn coordinates(tab: &MapTab) -> Option<Element<'_, MapMessage>> {
         (x + COORDS_OFFSET[0]).max(0.),
         (y + COORDS_OFFSET[1]).max(0.),
     );
-    Some(pin(label(text)).position(at).boxed())
+    Some(pin(Text::new(text)).position(at).boxed())
 }
 
 fn line_choice(tab: &MapTab) -> Option<Element<'_, MapMessage>> {
     let drag = tab.document.line_drag?;
-    let choice = |name, extrude| {
-        tool_button(label(name).boxed(), drag.extrude == extrude)
-            .width(Length::Fill)
-            .on_press(MapMessage::HoverCard(Message::LineChoice {
-                extrude,
-            }))
-            .boxed()
-    };
-    let buttons = Column::with_children([choice("Move", false), choice("Extrude", true)])
+    let buttons =
+        Column::with_children([("Move", false), ("Extrude", true)].map(|(name, extrude)| {
+            Button::tool(name, drag.extrude == extrude)
+                .width(Length::Fill)
+                .on_press(MapMessage::HoverCard(Message::LineChoice {
+                    extrude,
+                }))
+                .boxed()
+        }))
         .spacing(GAP)
         .width(Length::Fill)
         .boxed();
     let at = clamp(drag.at, CHOICE_EXTENT, tab.editor.camera.viewport());
-    let shown = surface(buttons).padding(GAP).width(CHOICE_WIDTH).boxed();
+    let shown = Panel::card(buttons).width(CHOICE_WIDTH).boxed();
     Some(pin(opaque(shown)).position(at).boxed())
-}
-
-fn trim_field<'a>(
-    name: &'a str,
-    id: widget::Id,
-    which: TrimField,
-    field: &'a NumberField,
-) -> Element<'a, MapMessage> {
-    form::field(
-        name,
-        number_field(
-            id,
-            field,
-            move |text| MapMessage::HoverCard(Message::TrimInput(which, text)),
-            move |delta| MapMessage::HoverCard(Message::TrimStep(which, delta)),
-            MapMessage::HoverCard(Message::TrimSubmit(which)),
-        ),
-    )
 }
 
 /// The open fillet or chamfer panel, floated modally over the canvas by `layout`.
 pub(super) fn trim_panel(tab: &MapTab) -> Option<Element<'_, MapMessage>> {
     let fields = &tab.document.trim_fields;
-    let mut rows = match tab.document.trim? {
+    let shown = match tab.document.trim? {
         Trim::Fillet => vec![
-            trim_field("Radius", RADIUS_FIELD, TrimField::Radius, &fields.radius),
-            trim_field(
+            ("Radius", RADIUS_FIELD, TrimField::Radius, &fields.radius),
+            (
                 "Segments",
                 SEGMENTS_FIELD,
                 TrimField::Segments,
                 &fields.segments,
             ),
         ],
-        Trim::Chamfer => vec![trim_field(
+        Trim::Chamfer => vec![(
             "Distance",
             DISTANCE_FIELD,
             TrimField::Distance,
             &fields.distance,
         )],
     };
-    rows.push(form::actions([
-        button("Cancel")
+    let mut rows: Vec<Element<'_, MapMessage>> = shown
+        .into_iter()
+        .map(|(name, id, which, field)| {
+            let control = number_field(
+                id,
+                field,
+                move |text| MapMessage::HoverCard(Message::TrimInput(which, text)),
+                move |delta| MapMessage::HoverCard(Message::TrimStep(which, delta)),
+                MapMessage::HoverCard(Message::TrimSubmit(which)),
+            );
+            Field::new(name, control).boxed()
+        })
+        .collect();
+    let buttons = Row::with_children([
+        Button::new("Cancel")
             .on_press(MapMessage::HoverCard(Message::TrimCancel))
             .boxed(),
-        primary_button("Apply")
+        Button::new("Apply")
+            .primary()
             .on_press(MapMessage::HoverCard(Message::TrimApply))
             .boxed(),
-    ]));
+    ])
+    .spacing(GAP);
+    rows.push(
+        Container::new(buttons)
+            .width(Length::Fill)
+            .align_x(Horizontal::Right)
+            .boxed(),
+    );
     let content = Column::with_children(rows).spacing(GAP).boxed();
-    Some(surface(content).padding(GAP).width(TRIM_WIDTH).boxed())
+    Some(Panel::card(content).width(TRIM_WIDTH).boxed())
 }

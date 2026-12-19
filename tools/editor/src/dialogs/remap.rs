@@ -3,16 +3,14 @@
 pub(crate) mod actions;
 
 use iced::Length;
-use iced::widget::{self, Column, Widget as _};
+use iced::widget::{self, Column, Container, PickList, Scrollable, Text, TextInput, Widget as _};
+use ui_common::Element;
 use ui_common::draft::Draft;
-use ui_common::metrics::GAP;
-use ui_common::widgets::{label, pick_list, primary_button, text_field};
-use ui_common::{Element, form};
-
-use ui_common::virtual_list::ListScroll;
+use ui_common::metrics::{CONTROL_PADDING, FIELD_PADDING, GAP, SCROLLBAR_SPACING};
+use ui_common::widgets::{Button, Field};
 
 use super::form::{Cx, Form, Reply};
-use super::{Control, DialogKind, Message as DialogMessage, scrolling};
+use super::{Control, DialogKind, Message as DialogMessage};
 use crate::app::action::Action;
 use crate::app::session::Session;
 use crate::level_editor::LevelEditorState;
@@ -73,8 +71,12 @@ impl Form for RemapDraft {
         "Remap".to_owned()
     }
 
-    fn view<'a>(&'a self, _: &'a ListScroll) -> Element<'a, DialogMessage> {
-        scrolling(view(self))
+    fn view(&self) -> Element<'_, DialogMessage> {
+        Scrollable::new(view(self))
+            .spacing(SCROLLBAR_SPACING)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed()
     }
 
     fn update(&mut self, cx: &mut Cx<'_>, control: Control) -> Reply {
@@ -108,23 +110,26 @@ fn row_id(index: usize) -> widget::Id {
 
 fn view(remap: &RemapDraft) -> Element<'_, DialogMessage> {
     let selected = KINDS.iter().find(|(kind, _)| *kind == remap.kind).copied();
-    let kind = pick_list(
-        KINDS,
-        selected,
-        |(_, name): &(RemapKind, &str)| (*name).to_owned(),
-        |(kind, _)| DialogMessage::from(Message::Kind(kind)),
-    )
+    let kind = PickList::new(selected, KINDS, |(_, name): &(RemapKind, &str)| {
+        (*name).to_owned()
+    })
+    .on_select(|(kind, _)| DialogMessage::from(Message::Kind(kind)))
+    .padding(CONTROL_PADDING)
     .width(Length::Fill);
     let mut rows = Vec::with_capacity(remap.rows.len() + 3);
-    rows.push(form::field("Kind", kind.boxed()));
+    rows.push(Field::new("Kind", kind.boxed()).boxed());
     rows.extend(remap.rows.iter().enumerate().map(|(index, row)| {
-        let to = text_field(row_id(index), "", row.to.text())
+        let to = TextInput::new("", row.to.text())
+            .id(row_id(index))
+            .padding(FIELD_PADDING)
             .on_input(move |text| DialogMessage::from(Message::To(index, text)));
-        form::field(row.label.as_str(), to.boxed())
+        Field::new(row.label.as_str(), to.boxed()).boxed()
     }));
-    rows.push(label(remap.status.as_str()).boxed());
-    let apply = primary_button("Apply").on_press(DialogMessage::from(Message::Apply));
-    rows.push(form::actions([apply.boxed()]));
+    rows.push(Text::new(remap.status.as_str()).boxed());
+    let apply = Button::new("Apply")
+        .primary()
+        .on_press(DialogMessage::from(Message::Apply));
+    rows.push(Container::new(apply).align_right(Length::Fill).boxed());
     Column::with_children(rows).spacing(GAP).boxed()
 }
 

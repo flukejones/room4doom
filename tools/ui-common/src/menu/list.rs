@@ -9,18 +9,17 @@ use iced::keyboard::key::Named;
 use iced::keyboard::{self, Key, Modifiers};
 use iced::mouse;
 use iced::overlay::menu;
-use iced::widget::{Container, Widget as _, container, rule, text, void};
+use iced::widget::{Container, Text, Widget as _, container, rule, text, void};
 use iced::{Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector};
 
 use super::MenuEntry;
-use crate::icons::{Icon, icon};
 use crate::metrics::{
-    CHECKBOX_SIZE, CHECKBOX_SPACING, CONTROL_HEIGHT, CONTROL_PADDING, FRAMED_INSET, GAP,
+    CONTROL_HEIGHT, CONTROL_PADDING, FRAMED_INSET, GAP, ICON_SIZE, ICON_SPACING,
     SEPARATOR_THICKNESS,
 };
 use crate::overlay::Placed;
 use crate::rows_height;
-use crate::widgets::label;
+use crate::widgets::{Glyph, Icon};
 
 type OnSelect<'a, A, M> = Rc<dyn Fn(A) -> M + 'a>;
 
@@ -101,13 +100,13 @@ fn cells<'a, A, M: 'a>(entry: &'a MenuEntry<A>) -> [Element<'a, M>; 3] {
     match entry {
         MenuEntry::Item(row) => [
             if row.checked {
-                icon(Icon::Check, CHECKBOX_SIZE, text::default)
+                Glyph::new(Icon::Check).boxed()
             } else {
                 void().boxed()
             },
-            label(row.label.as_str()).boxed(),
+            Text::new(row.label.as_str()).boxed(),
             match &row.shortcut {
-                Some(shortcut) => label(shortcut.label()).boxed(),
+                Some(shortcut) => Text::new(shortcut.label()).boxed(),
                 None => void().boxed(),
             },
         ],
@@ -117,8 +116,8 @@ fn cells<'a, A, M: 'a>(entry: &'a MenuEntry<A>) -> [Element<'a, M>; 3] {
             ..
         } => [
             void().boxed(),
-            label(title.as_str()).boxed(),
-            icon(Icon::ChevronRight, CHECKBOX_SIZE, text::default),
+            Text::new(title.as_str()).boxed(),
+            Glyph::new(Icon::ChevronRight).boxed(),
         ],
     }
 }
@@ -176,7 +175,7 @@ impl<'a, A: Clone + 'a, M: Clone + 'a> Widget<M, Theme, Renderer> for MenuList<'
         };
         let (labels, trails) = (widest(1), widest(2));
         let pad = CONTROL_PADDING[1];
-        let label_x = pad + CHECKBOX_SIZE + CHECKBOX_SPACING;
+        let label_x = pad + ICON_SIZE + ICON_SPACING;
         let trail_width = if trails > 0. { GAP + trails } else { 0. };
         let width = label_x + labels + trail_width + pad;
         for (index, row) in tree.children.chunks_mut(3).enumerate() {
