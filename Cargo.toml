@@ -79,8 +79,8 @@ doomed-parser = { path = "./tools/doomed-parser" }
 editor-core = { path = "./tools/editor-core" }
 ui-common = { path = "./tools/ui-common" }
 
-iced = { git = "https://github.com/iced-rs/iced.git", rev = "2603a80a0cf376d22d1475fb9da548607d0580ac", default-features = false, features = ["wgpu-bare", "thread-pool", "x11", "wayland", "wayland-dlopen", "wayland-decorations", "linux-theme-detection", "image-without-codecs", "canvas", "advanced"] }
-iced_test = { git = "https://github.com/iced-rs/iced.git", rev = "2603a80a0cf376d22d1475fb9da548607d0580ac" }
+iced = { git = "https://github.com/iced-rs/iced.git", rev = "1778a675d3183f40c2e7cc2ab3234fe03cdba734", default-features = false, features = ["wgpu-bare", "thread-pool", "x11", "wayland", "wayland-dlopen", "wayland-decorations", "linux-theme-detection", "image-without-codecs", "canvas", "advanced"] }
+iced_test = { git = "https://github.com/iced-rs/iced.git", rev = "1778a675d3183f40c2e7cc2ab3234fe03cdba734" }
 mundy = { version = "0.2", default-features = false, features = ["color-scheme", "async-io"] }
 image = { version = "0.25", default-features = false }
 
