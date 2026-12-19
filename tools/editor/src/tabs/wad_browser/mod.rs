@@ -30,8 +30,6 @@ use crate::gfx::GfxCache;
 
 const TREE_WIDTHS: RangeInclusive<f32> = 180.0..=640.0;
 const LUMP_WIDTHS: RangeInclusive<f32> = 240.0..=640.0;
-const TREE_LIST: widget::Id = widget::Id::new("wad-tree");
-const LUMP_LIST: widget::Id = widget::Id::new("wad-lumps");
 const FILTER_FIELD: widget::Id = widget::Id::new("wad-lump-filter");
 
 /// A browser key, routed by the shell while no text field has focus.

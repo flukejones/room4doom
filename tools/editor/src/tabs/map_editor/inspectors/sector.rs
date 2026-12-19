@@ -35,7 +35,7 @@ pub(super) fn view(tab: &MapTab) -> Option<Element<'_, Message>> {
         TextInput::new("", tab.document.drafts.text(&owner, key))
             .id(key.id())
             .padding(FIELD_PADDING)
-            .on_input(move |text| key.input(text))
+            .on_input(move |text| Message::Field(key, text))
             .on_submit(Message::Submit)
             .boxed()
     };

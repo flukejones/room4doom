@@ -3,6 +3,7 @@
 pub(crate) mod actions;
 
 use std::iter;
+use std::ops::{Index, IndexMut};
 
 use iced::widget::image::{FilterMethod, Handle};
 use iced::widget::{
@@ -11,9 +12,9 @@ use iced::widget::{
 };
 use iced::{Border, ContentFit, Length, Point, Size, Theme};
 use ui_common::Element;
-use ui_common::draft::{NumberField, number_field};
+use ui_common::draft::{NumberEvent, NumberField};
 use ui_common::metrics::GAP;
-use ui_common::widgets::{Button, Field, List, TILE_SIZE, Tile};
+use ui_common::widgets::{Button, Field, List, NumberInput, TILE_SIZE, Tile};
 
 use editor_core::ArenaKey as _;
 
@@ -49,9 +50,7 @@ pub(crate) enum WallField {
 pub(crate) enum Message {
     Side { back: bool },
     Band(TexSlot),
-    Input(WallField, String),
-    Step(WallField, i32),
-    Submit,
+    Field(WallField, NumberEvent),
     Pick(usize),
 }
 
@@ -63,12 +62,7 @@ pub(crate) struct BandRect {
     pub(crate) slot: TexSlot,
 }
 
-pub(crate) struct WallFields {
-    offset_x: NumberField,
-    offset_y: NumberField,
-    floor: NumberField,
-    ceiling: NumberField,
-}
+pub(crate) struct WallFields([NumberField; 4]);
 
 pub(crate) struct WallDraft {
     /// The Back tab is showing.
@@ -94,17 +88,13 @@ impl From<Message> for DialogMessage {
 }
 
 impl WallField {
-    pub(crate) fn id(self) -> widget::Id {
-        widget::Id::new(match self {
-            Self::OffsetX => "dialog-wall-offset-x",
-            Self::OffsetY => "dialog-wall-offset-y",
-            Self::Floor => "dialog-wall-floor",
-            Self::Ceiling => "dialog-wall-ceiling",
-        })
-    }
-
-    pub(super) fn from_id(id: &widget::Id) -> Option<Self> {
-        FIELDS.into_iter().find(|field| field.id() == *id)
+    const fn index(self) -> usize {
+        match self {
+            Self::OffsetX => 0,
+            Self::OffsetY => 1,
+            Self::Floor => 2,
+            Self::Ceiling => 3,
+        }
     }
 
     fn label(self) -> &'static str {
@@ -119,32 +109,27 @@ impl WallField {
 
 impl Default for WallFields {
     fn default() -> Self {
-        Self {
-            offset_x: NumberField::new(0, MAP_VALUES),
-            offset_y: NumberField::new(0, MAP_VALUES),
-            floor: NumberField::new(0, MAP_VALUES),
-            ceiling: NumberField::new(0, MAP_VALUES),
-        }
+        Self(FIELDS.map(|_| NumberField::new(0, MAP_VALUES)))
+    }
+}
+
+impl Index<WallField> for WallFields {
+    type Output = NumberField;
+
+    fn index(&self, field: WallField) -> &NumberField {
+        &self.0[field.index()]
+    }
+}
+
+impl IndexMut<WallField> for WallFields {
+    fn index_mut(&mut self, field: WallField) -> &mut NumberField {
+        &mut self.0[field.index()]
     }
 }
 
 impl WallFields {
-    fn get(&self, field: WallField) -> &NumberField {
-        match field {
-            WallField::OffsetX => &self.offset_x,
-            WallField::OffsetY => &self.offset_y,
-            WallField::Floor => &self.floor,
-            WallField::Ceiling => &self.ceiling,
-        }
-    }
-
-    fn get_mut(&mut self, field: WallField) -> &mut NumberField {
-        match field {
-            WallField::OffsetX => &mut self.offset_x,
-            WallField::OffsetY => &mut self.offset_y,
-            WallField::Floor => &mut self.floor,
-            WallField::Ceiling => &mut self.ceiling,
-        }
+    fn with_id(&self, id: &widget::Id) -> Option<WallField> {
+        FIELDS.into_iter().find(|field| self[*field].id() == id)
     }
 }
 
@@ -192,11 +177,11 @@ impl Form for WallDraft {
     }
 
     fn number_field(&mut self, id: &widget::Id) -> Option<&mut NumberField> {
-        WallField::from_id(id).map(|field| self.fields.get_mut(field))
+        self.fields.with_id(id).map(|field| &mut self.fields[field])
     }
 
     fn step(&mut self, cx: &mut Cx<'_>, id: &widget::Id, delta: i32) -> Damage {
-        WallField::from_id(id).map_or(Damage::None, |field| {
+        self.fields.with_id(id).map_or(Damage::None, |field| {
             actions::step(self, cx.session, &mut cx.map.editor, field, delta)
         })
     }
@@ -223,14 +208,10 @@ fn view(wall: &WallDraft) -> Element<'_, DialogMessage> {
         });
     let preview = responsive(move |bounds| elevation(wall, bounds)).boxed();
     let fields = FIELDS.map(|field| {
-        let control = number_field(
-            field.id(),
-            wall.fields.get(field),
-            move |text| DialogMessage::from(Message::Input(field, text)),
-            move |delta| DialogMessage::from(Message::Step(field, delta)),
-            DialogMessage::from(Message::Submit),
-        );
-        Field::new(field.label(), control).boxed()
+        let control = NumberInput::new(&wall.fields[field], move |event| {
+            DialogMessage::from(Message::Field(field, event))
+        });
+        Field::new(field.label(), control.boxed()).boxed()
     });
     let editing = Column::with_children(iter::once(preview).chain(fields))
         .spacing(GAP)
@@ -279,15 +260,17 @@ fn update(
             actions::select_band(draft, slot);
             (committed, Action::None)
         }
-        Message::Input(field, text) => {
-            draft.fields.get_mut(field).input(text);
+        Message::Field(field, event @ NumberEvent::Input(_)) => {
+            draft.fields[field].update(event);
             (Damage::None, Action::None)
         }
-        Message::Step(field, delta) => (
+        Message::Field(field, NumberEvent::Step(delta)) => (
             actions::step(draft, session, editor, field, delta),
             Action::None,
         ),
-        Message::Submit => (actions::commit(draft, session, editor), Action::Unfocus),
+        Message::Field(_, NumberEvent::Submit) => {
+            (actions::commit(draft, session, editor), Action::Unfocus)
+        }
         Message::Pick(index) => (
             actions::pick_texture(draft, session, editor, index),
             Action::None,

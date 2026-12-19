@@ -43,7 +43,7 @@ pub(super) fn view(tab: &MapTab) -> Option<Element<'_, Message>> {
         let control = TextInput::new("", tab.document.drafts.text(&Owner::Brush, key))
             .id(key.id())
             .padding(FIELD_PADDING)
-            .on_input(move |text| key.input(text))
+            .on_input(move |text| Message::Field(key, text))
             .on_submit(Message::Submit)
             .boxed();
         let control = match browse {

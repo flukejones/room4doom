@@ -57,6 +57,8 @@ struct SequenceDraft {
     start: Draft,
     end: Draft,
     speed: Draft,
+    /// The inputs' ids, by `AnimField::index`.
+    inputs: [widget::Id; 3],
 }
 
 impl From<Message> for DialogMessage {
@@ -66,6 +68,14 @@ impl From<Message> for DialogMessage {
 }
 
 impl AnimField {
+    const fn index(self) -> usize {
+        match self {
+            Self::Start => 0,
+            Self::End => 1,
+            Self::Speed => 2,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Start => "Start",
@@ -73,10 +83,6 @@ impl AnimField {
             Self::Speed => "Speed",
         }
     }
-}
-
-fn field_id(row: usize, field: AnimField) -> widget::Id {
-    widget::Id::from(format!("dialog-animation-{row}-{}", field.label()))
 }
 
 impl Default for SequenceDraft {
@@ -87,6 +93,7 @@ impl Default for SequenceDraft {
             start: Draft::new(String::new()),
             end: Draft::new(String::new()),
             speed: Draft::new(INITIAL_SPEED.to_owned()),
+            inputs: FIELDS.map(|_| widget::Id::unique()),
         }
     }
 }
@@ -153,6 +160,7 @@ impl AnimationsDraft {
                 start: Draft::new(animation.start.as_str().into()),
                 end: Draft::new(animation.end.as_str().into()),
                 speed: Draft::new(animation.speed.to_string()),
+                inputs: FIELDS.map(|_| widget::Id::unique()),
             })
             .collect();
         Self {
@@ -189,15 +197,14 @@ impl AnimationsDraft {
     }
 
     fn draft(&mut self, id: &widget::Id) -> Option<&mut Draft> {
-        let (row, field) = self
-            .sequences()
-            .flat_map(|row| FIELDS.map(|field| (row.id, field)))
-            .find(|(row, field)| field_id(*row, *field) == *id)?;
-        Some(self.row_mut(row)?.field(field))
-    }
-
-    fn sequences(&self) -> impl Iterator<Item = &SequenceDraft> {
-        iter::once(&self.new).chain(&self.rows)
+        iter::once(&mut self.new)
+            .chain(&mut self.rows)
+            .find_map(|row| {
+                let field = FIELDS
+                    .into_iter()
+                    .find(|field| row.inputs[field.index()] == *id)?;
+                Some(row.field(field))
+            })
     }
 
     fn row_mut(&mut self, id: usize) -> Option<&mut SequenceDraft> {
@@ -310,7 +317,7 @@ fn fields(row: &SequenceDraft) -> Element<'_, DialogMessage> {
     let mut rows = vec![Field::new("Type", kind.boxed()).boxed()];
     rows.extend(FIELDS.map(|field| {
         let input = TextInput::new("", row.text(field))
-            .id(field_id(id, field))
+            .id(row.inputs[field.index()].clone())
             .padding(FIELD_PADDING)
             .on_input(move |text| DialogMessage::from(Message::Input(id, field, text)));
         Field::new(field.label(), input.boxed()).boxed()

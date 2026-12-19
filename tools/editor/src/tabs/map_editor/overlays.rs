@@ -6,9 +6,9 @@ use iced::widget::{self, Column, Container, Image, Row, Text, Widget as _, opaqu
 use iced::{Length, Point};
 use ui_common::Element;
 use ui_common::appearance::CanvasColors;
-use ui_common::draft::{NumberField, number_field};
+use ui_common::draft::{NumberEvent, NumberField};
 use ui_common::metrics::GAP;
-use ui_common::widgets::{Button, Field, Panel};
+use ui_common::widgets::{Button, Field, NumberInput, Panel};
 
 use super::preview::{Card, WallSide};
 use super::{MapCommand, MapTab, Message as MapMessage, Trim};
@@ -16,9 +16,6 @@ use crate::app::action::Action;
 use crate::app::preferences::PreviewMode;
 use crate::app::session::Session;
 
-pub(super) const RADIUS_FIELD: widget::Id = widget::Id::new("map-fillet-radius");
-pub(super) const SEGMENTS_FIELD: widget::Id = widget::Id::new("map-fillet-segments");
-pub(super) const DISTANCE_FIELD: widget::Id = widget::Id::new("map-chamfer-distance");
 const DEFAULT_RADIUS: i32 = 32;
 const DEFAULT_SEGMENTS: i32 = 4;
 const DEFAULT_DISTANCE: i32 = 16;
@@ -49,23 +46,9 @@ pub(crate) struct TrimFields {
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
     LineChoice { extrude: bool },
-    TrimInput(TrimField, String),
-    TrimStep(TrimField, i32),
-    TrimSubmit(TrimField),
+    Trim(TrimField, NumberEvent),
     TrimApply,
     TrimCancel,
-}
-
-impl TrimField {
-    pub(super) fn from_id(id: &widget::Id) -> Option<Self> {
-        [
-            (RADIUS_FIELD, Self::Radius),
-            (SEGMENTS_FIELD, Self::Segments),
-            (DISTANCE_FIELD, Self::Distance),
-        ]
-        .into_iter()
-        .find_map(|(field, which)| (field == *id).then_some(which))
-    }
 }
 
 impl Default for TrimFields {
@@ -79,12 +62,19 @@ impl Default for TrimFields {
 }
 
 impl TrimFields {
-    pub(super) fn field(&mut self, which: TrimField) -> &mut NumberField {
+    fn field(&mut self, which: TrimField) -> &mut NumberField {
         match which {
             TrimField::Radius => &mut self.radius,
             TrimField::Segments => &mut self.segments,
             TrimField::Distance => &mut self.distance,
         }
+    }
+
+    /// The parameter whose text input has `id`.
+    pub(super) fn focused(&mut self, id: &widget::Id) -> Option<&mut NumberField> {
+        [&mut self.radius, &mut self.segments, &mut self.distance]
+            .into_iter()
+            .find(|field| field.id() == id)
     }
 
     fn command(&mut self, trim: Trim) -> MapCommand {
@@ -112,15 +102,7 @@ pub(super) fn update(
             };
             return tab.dispatch(session, colours, &[command]);
         }
-        Message::TrimInput(which, text) => {
-            tab.document.trim_fields.field(which).input(text);
-        }
-        Message::TrimStep(which, delta) => {
-            tab.document.trim_fields.field(which).step(delta);
-        }
-        Message::TrimSubmit(which) => {
-            tab.document.trim_fields.field(which).commit();
-        }
+        Message::Trim(which, event) => tab.document.trim_fields.field(which).update(event),
         Message::TrimApply => {
             if let Some(trim) = tab.document.trim.take() {
                 let command = tab.document.trim_fields.command(trim);
@@ -222,7 +204,7 @@ fn line_choice(tab: &MapTab) -> Option<Element<'_, MapMessage>> {
         Column::with_children([("Move", false), ("Extrude", true)].map(|(name, extrude)| {
             Button::tool(name, drag.extrude == extrude)
                 .width(Length::Fill)
-                .on_press(MapMessage::HoverCard(Message::LineChoice {
+                .on_press(MapMessage::Overlay(Message::LineChoice {
                     extrude,
                 }))
                 .boxed()
@@ -240,41 +222,27 @@ pub(super) fn trim_panel(tab: &MapTab) -> Option<Element<'_, MapMessage>> {
     let fields = &tab.document.trim_fields;
     let shown = match tab.document.trim? {
         Trim::Fillet => vec![
-            ("Radius", RADIUS_FIELD, TrimField::Radius, &fields.radius),
-            (
-                "Segments",
-                SEGMENTS_FIELD,
-                TrimField::Segments,
-                &fields.segments,
-            ),
+            ("Radius", TrimField::Radius, &fields.radius),
+            ("Segments", TrimField::Segments, &fields.segments),
         ],
-        Trim::Chamfer => vec![(
-            "Distance",
-            DISTANCE_FIELD,
-            TrimField::Distance,
-            &fields.distance,
-        )],
+        Trim::Chamfer => vec![("Distance", TrimField::Distance, &fields.distance)],
     };
     let mut rows: Vec<Element<'_, MapMessage>> = shown
         .into_iter()
-        .map(|(name, id, which, field)| {
-            let control = number_field(
-                id,
-                field,
-                move |text| MapMessage::HoverCard(Message::TrimInput(which, text)),
-                move |delta| MapMessage::HoverCard(Message::TrimStep(which, delta)),
-                MapMessage::HoverCard(Message::TrimSubmit(which)),
-            );
-            Field::new(name, control).boxed()
+        .map(|(name, which, field)| {
+            let control = NumberInput::new(field, move |event| {
+                MapMessage::Overlay(Message::Trim(which, event))
+            });
+            Field::new(name, control.boxed()).boxed()
         })
         .collect();
     let buttons = Row::with_children([
         Button::new("Cancel")
-            .on_press(MapMessage::HoverCard(Message::TrimCancel))
+            .on_press(MapMessage::Overlay(Message::TrimCancel))
             .boxed(),
         Button::new("Apply")
             .primary()
-            .on_press(MapMessage::HoverCard(Message::TrimApply))
+            .on_press(MapMessage::Overlay(Message::TrimApply))
             .boxed(),
     ])
     .spacing(GAP);

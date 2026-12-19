@@ -5,9 +5,9 @@ use std::ops::RangeInclusive;
 use iced::Length;
 use iced::widget::{self, Checkbox, Column, Container, Scrollable, Widget as _};
 use ui_common::Element;
-use ui_common::draft::{NumberField, number_field};
+use ui_common::draft::{NumberEvent, NumberField};
 use ui_common::metrics::{CHECKBOX_SIZE, CHECKBOX_SPACING, GAP, SCROLLBAR_SPACING};
-use ui_common::widgets::{Button, Field};
+use ui_common::widgets::{Button, Field, NumberInput};
 
 use super::form::{Cx, Form, Reply};
 use super::{Control, DialogKind, Message as DialogMessage};
@@ -16,13 +16,9 @@ use crate::bsp_anim::{MAX_INTERVAL_MS, MIN_INTERVAL_MS};
 use crate::level_editor::state::Damage;
 use crate::tabs::map_editor::MapTab;
 
-const INTERVAL: widget::Id = widget::Id::new("dialog-bsp-interval");
-
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
-    Interval(String),
-    Step(i32),
-    Submit,
+    Interval(NumberEvent),
     KeepAll(bool),
     Build,
 }
@@ -71,13 +67,7 @@ impl Form for BuildBspDraft {
             return Reply::None;
         };
         match message {
-            Message::Interval(text) => self.interval.input(text),
-            Message::Step(delta) => {
-                self.interval.step(delta);
-            }
-            Message::Submit => {
-                self.interval.commit();
-            }
+            Message::Interval(event) => self.interval.update(event),
             Message::KeepAll(keep) => self.keep_all = keep,
             Message::Build => {
                 return Reply::Run(AppCommand::BuildBsp {
@@ -95,11 +85,11 @@ impl Form for BuildBspDraft {
     }
 
     fn number_field(&mut self, id: &widget::Id) -> Option<&mut NumberField> {
-        (*id == INTERVAL).then_some(&mut self.interval)
+        (self.interval.id() == id).then_some(&mut self.interval)
     }
 
     fn step(&mut self, _: &mut Cx<'_>, id: &widget::Id, delta: i32) -> Damage {
-        if *id == INTERVAL {
+        if self.interval.id() == id {
             self.interval.step(delta);
         }
         Damage::None
@@ -115,13 +105,9 @@ fn intervals() -> RangeInclusive<i32> {
 }
 
 fn view(draft: &BuildBspDraft) -> Element<'_, DialogMessage> {
-    let interval = number_field(
-        INTERVAL,
-        &draft.interval,
-        |text| DialogMessage::from(Message::Interval(text)),
-        |delta| DialogMessage::from(Message::Step(delta)),
-        DialogMessage::from(Message::Submit),
-    );
+    let interval = NumberInput::new(&draft.interval, |event| {
+        DialogMessage::from(Message::Interval(event))
+    });
     let keep = Checkbox::new(draft.keep_all)
         .label("Keep all split planes")
         .size(CHECKBOX_SIZE)
@@ -131,7 +117,7 @@ fn view(draft: &BuildBspDraft) -> Element<'_, DialogMessage> {
         .primary()
         .on_press(DialogMessage::from(Message::Build));
     Column::with_children([
-        Field::new("Interval (ms)", interval).boxed(),
+        Field::new("Interval (ms)", interval.boxed()).boxed(),
         keep.boxed(),
         Container::new(build).align_right(Length::Fill).boxed(),
     ])

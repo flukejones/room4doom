@@ -6,9 +6,9 @@ use iced::Length;
 use iced::widget::image::Handle;
 use iced::widget::{self, Column, Row, Scrollable, Widget as _};
 use ui_common::Element;
-use ui_common::draft::{NumberField, number_field};
+use ui_common::draft::{NumberEvent, NumberField};
 use ui_common::metrics::{GAP, LABEL_WIDTH, NUMBER_FIELD_WIDTH, SCROLLBAR_SPACING};
-use ui_common::widgets::{Field, List, TILE_SIZE, Tile};
+use ui_common::widgets::{Field, List, NumberInput, TILE_SIZE, Tile};
 
 use editor_core::ArenaKey as _;
 
@@ -28,9 +28,7 @@ const PREVIEWS_WIDTH: f32 = LABEL_WIDTH + GAP + NUMBER_FIELD_WIDTH;
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
     Slot(FlatSlot),
-    Input(FlatSlot, String),
-    Step(FlatSlot, i32),
-    Submit,
+    Height(FlatSlot, NumberEvent),
     Pick(usize),
 }
 
@@ -63,6 +61,15 @@ impl SectorDraft {
             FlatSlot::Floor => &mut self.floor_h,
             FlatSlot::Ceil => &mut self.ceil_h,
         }
+    }
+
+    fn slot_with(&self, id: &widget::Id) -> Option<FlatSlot> {
+        [
+            (FlatSlot::Floor, &self.floor_h),
+            (FlatSlot::Ceil, &self.ceil_h),
+        ]
+        .into_iter()
+        .find_map(|(slot, height)| (height.id() == id).then_some(slot))
     }
 }
 
@@ -104,11 +111,11 @@ impl Form for SectorDraft {
     }
 
     fn number_field(&mut self, id: &widget::Id) -> Option<&mut NumberField> {
-        slot_of(id).map(|slot| self.height(slot))
+        self.slot_with(id).map(|slot| self.height(slot))
     }
 
     fn step(&mut self, cx: &mut Cx<'_>, id: &widget::Id, delta: i32) -> Damage {
-        slot_of(id).map_or(Damage::None, |slot| {
+        self.slot_with(id).map_or(Damage::None, |slot| {
             actions::step(self, cx.session, &mut cx.map.editor, slot, delta)
         })
     }
@@ -116,13 +123,6 @@ impl Form for SectorDraft {
     fn rescale(&mut self, cx: &mut Cx<'_>) {
         actions::rescale(self, cx.session, cx.ratio);
     }
-}
-
-fn height_id(slot: FlatSlot) -> widget::Id {
-    widget::Id::new(match slot {
-        FlatSlot::Floor => "dialog-sector-floor",
-        FlatSlot::Ceil => "dialog-sector-ceiling",
-    })
 }
 
 fn update(
@@ -136,24 +136,22 @@ fn update(
             actions::select_flat(draft, slot);
             (Damage::None, Action::None)
         }
-        Message::Input(slot, text) => {
-            draft.height(slot).input(text);
+        Message::Height(slot, event @ NumberEvent::Input(_)) => {
+            draft.height(slot).update(event);
             (Damage::None, Action::None)
         }
-        Message::Step(slot, delta) => (
+        Message::Height(slot, NumberEvent::Step(delta)) => (
             actions::step(draft, session, editor, slot, delta),
             Action::None,
         ),
-        Message::Submit => (actions::commit(draft, session, editor), Action::Unfocus),
+        Message::Height(_, NumberEvent::Submit) => {
+            (actions::commit(draft, session, editor), Action::Unfocus)
+        }
         Message::Pick(index) => (
             actions::pick_flat(draft, session, editor, index),
             Action::None,
         ),
     }
-}
-
-fn slot_of(id: &widget::Id) -> Option<FlatSlot> {
-    SLOTS.into_iter().find(|slot| height_id(*slot) == *id)
 }
 
 fn view(sector: &SectorDraft) -> Element<'_, DialogMessage> {
@@ -189,14 +187,10 @@ fn preview(sector: &SectorDraft, slot: FlatSlot) -> Element<'_, DialogMessage> {
     let flat = Tile::new(image.as_ref(), name)
         .selected(sector.selected_slot == slot)
         .on_press(DialogMessage::from(Message::Slot(slot)));
-    let control = number_field(
-        height_id(slot),
-        height,
-        move |text| DialogMessage::from(Message::Input(slot, text)),
-        move |delta| DialogMessage::from(Message::Step(slot, delta)),
-        DialogMessage::from(Message::Submit),
-    );
-    Column::with_children([flat.boxed(), Field::new("Height", control).boxed()])
+    let control = NumberInput::new(height, move |event| {
+        DialogMessage::from(Message::Height(slot, event))
+    });
+    Column::with_children([flat.boxed(), Field::new("Height", control.boxed()).boxed()])
         .spacing(GAP)
         .boxed()
 }

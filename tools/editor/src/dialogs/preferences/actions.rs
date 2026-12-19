@@ -2,7 +2,7 @@
 
 use ui_common::draft::Draft;
 
-use super::{Message, PreferencesDraft, PreferencesTab, PrefsField, PrefsTexts};
+use super::{Message, PreferencesDraft, PreferencesTab, PrefsField, PrefsTexts, TEXTS};
 use crate::app::preferences::SectorGradient;
 use crate::app::session::Session;
 use crate::defaults::{Choice, launch_type_choices};
@@ -15,15 +15,17 @@ pub(crate) fn open(session: &Session) -> PreferencesDraft {
     let prefs = &session.prefs;
     PreferencesDraft {
         tab: PreferencesTab::Settings,
-        texts: PrefsTexts {
-            engine: Draft::new(prefs.engine_path.clone()),
-            iwad: Draft::new(prefs.iwad.display().to_string()),
-            hover_delay: Draft::new(prefs.preview_hover_delay_ms.to_string()),
-            min_width: Draft::new(prefs.wall_preview_min_w.to_string()),
-            min_height: Draft::new(prefs.wall_preview_min_h.to_string()),
-            max_width: Draft::new(prefs.wall_preview_max_w.to_string()),
-            max_height: Draft::new(prefs.wall_preview_max_h.to_string()),
-        },
+        texts: PrefsTexts(TEXTS.map(|field| {
+            Draft::new(match field {
+                PrefsField::Engine => prefs.engine_path.clone(),
+                PrefsField::Iwad => prefs.iwad.display().to_string(),
+                PrefsField::HoverDelay => prefs.preview_hover_delay_ms.to_string(),
+                PrefsField::PreviewMinWidth => prefs.wall_preview_min_w.to_string(),
+                PrefsField::PreviewMinHeight => prefs.wall_preview_min_h.to_string(),
+                PrefsField::PreviewMaxWidth => prefs.wall_preview_max_w.to_string(),
+                PrefsField::PreviewMaxHeight => prefs.wall_preview_max_h.to_string(),
+            })
+        })),
         launch_type: prefs.launch_type,
         grid: prefs.grid,
         nodes_format: prefs.nodes_format,
@@ -52,7 +54,7 @@ pub(crate) fn update(
 ) -> Damage {
     match message {
         Message::Tab(tab) => draft.tab = tab,
-        Message::Text(field, text) => draft.texts.get_mut(field).edit(text),
+        Message::Text(field, text) => draft.texts[field].edit(text),
         Message::LaunchType(kind) => draft.launch_type = kind,
         Message::Grid(grid) => draft.grid = grid,
         Message::Nodes(format) => draft.nodes_format = format,
@@ -102,8 +104,8 @@ pub(crate) fn apply(
 ) -> Damage {
     let texts = &draft.texts;
     let prefs = &mut session.prefs;
-    prefs.engine_path = texts.get(PrefsField::Engine).text().to_owned();
-    prefs.iwad = texts.get(PrefsField::Iwad).text().into();
+    prefs.engine_path = texts[PrefsField::Engine].text().to_owned();
+    prefs.iwad = texts[PrefsField::Iwad].text().into();
     prefs.launch_type = draft.launch_type;
     prefs.grid = draft.grid;
     prefs.nodes_format = draft.nodes_format;
@@ -111,9 +113,8 @@ pub(crate) fn apply(
     prefs.light_anim = draft.light_anim;
     prefs.toolbar_position = draft.toolbar_position;
     prefs.preview_mode = draft.preview_mode;
-    let number = |field: PrefsField, fallback: f32| {
-        texts.get(field).text().trim().parse().unwrap_or(fallback)
-    };
+    let number =
+        |field: PrefsField, fallback: f32| texts[field].text().trim().parse().unwrap_or(fallback);
     prefs.preview_hover_delay_ms = number(PrefsField::HoverDelay, prefs.preview_hover_delay_ms);
     prefs.wall_preview_min_w = number(PrefsField::PreviewMinWidth, prefs.wall_preview_min_w);
     prefs.wall_preview_min_h = number(PrefsField::PreviewMinHeight, prefs.wall_preview_min_h);

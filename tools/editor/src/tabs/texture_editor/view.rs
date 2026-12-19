@@ -8,15 +8,14 @@ use iced::widget::{
     space, text,
 };
 use ui_common::Element;
-use ui_common::draft::number_field;
 use ui_common::metrics::{
     CONTROL_PADDING, FIELD_PADDING, GAP, LABEL_WIDTH, NUMBER_FIELD_WIDTH, SCROLLBAR_SPACING,
     TIGHT_GAP, TOOLTIP_PADDING,
 };
-use ui_common::widgets::{self, Button, Icon, List, ListRow, Panel, Section};
+use ui_common::widgets::{self, Button, Icon, List, ListRow, NumberInput, Panel, Section};
 
 use super::preview::preview;
-use super::{EditAction, Field, Message, PATCH_NAME_FIELD, TEXTURE_LIST, TextureTab};
+use super::{EditAction, Field, Message, PATCH_NAME_FIELD, TextureTab};
 use crate::app::session::Session;
 use crate::assets::EditorAssets;
 use crate::assets::palette::COLORMAP_LEVELS;
@@ -95,7 +94,6 @@ impl TextureTab {
                 .on_press(Message::Select(index))
                 .boxed()
         })
-        .id(TEXTURE_LIST)
         .reveal(self.current);
         let content = Column::with_children([
             Text::new(title).boxed(),
@@ -131,10 +129,11 @@ impl TextureTab {
         .padding(CONTROL_PADDING);
         let mut rows = vec![widgets::Field::new("Colormap", colormap.boxed()).boxed()];
         for (name, key) in [("Width", Field::Width), ("Height", Field::Height)] {
-            rows.extend(
-                self.number(key)
-                    .map(|control| widgets::Field::new(name, control).boxed()),
-            );
+            if let Some(draft) = self.numbers.get(&key) {
+                let input =
+                    NumberInput::new(&draft.field, move |event| Message::Number(key, event));
+                rows.push(widgets::Field::new(name, input.boxed()).boxed());
+            }
         }
         rows.push(
             Text::new(self.status.as_str())
@@ -199,10 +198,12 @@ impl TextureTab {
                 .on_press(Message::SelectPatch(index))
                 .boxed(),
         ];
-        for (name, origin) in [("X", Field::PatchX(index)), ("Y", Field::PatchY(index))] {
-            if let Some(control) = self.number(origin) {
+        for (name, key) in [("X", Field::PatchX(index)), ("Y", Field::PatchY(index))] {
+            if let Some(draft) = self.numbers.get(&key) {
+                let input =
+                    NumberInput::new(&draft.field, move |event| Message::Number(key, event));
                 row.push(Text::new(name).boxed());
-                row.push(control);
+                row.push(input.boxed());
             }
         }
         row.push(
@@ -219,18 +220,6 @@ impl TextureTab {
             .width(Length::Fill)
             .align_y(Vertical::Center)
             .boxed()
-    }
-
-    /// The stepper for `key`, once the field has a draft.
-    fn number(&self, key: Field) -> Option<Element<'_, Message>> {
-        let draft = self.numbers.get(&key)?;
-        Some(number_field(
-            key.id(),
-            &draft.field,
-            move |text| Message::Number(key, text),
-            move |delta| Message::Step(key, delta),
-            Message::Submit(key),
-        ))
     }
 }
 

@@ -3,11 +3,9 @@
 use editor_core::geom::line_length;
 use editor_core::{EditorMap, LineDef, LineKey, Name8, Sector, SectorKey, SideDef};
 use iced::Size;
-use ui_common::draft::NumberField;
 
 use super::{BandRect, FIELDS, WallDraft, WallField, WallFields};
 use crate::app::session::Session;
-use crate::dialogs::MAP_VALUES;
 use crate::dialogs::asset_picker::actions::{entry_index, texture_entries};
 use crate::dialogs::form::Cx;
 use crate::gfx::{WallBand, render_wall};
@@ -145,7 +143,7 @@ pub(crate) fn commit(
 ) -> Damage {
     let mut changed = false;
     for field in FIELDS {
-        let value = wall.fields.get_mut(field).commit();
+        let value = wall.fields[field].commit();
         changed |= set(wall, field, value);
     }
     if changed {
@@ -163,7 +161,7 @@ pub(crate) fn step(
     field: WallField,
     delta: i32,
 ) -> Damage {
-    let value = wall.fields.get_mut(field).step(delta);
+    let value = wall.fields[field].step(delta);
     if set(wall, field, value) {
         write_through(wall, session, editor)
     } else {
@@ -347,15 +345,15 @@ fn heights_mut(draft: &mut WallEditDraft, back: bool) -> Option<&mut SideHeights
 
 fn show_heights(wall: &mut WallDraft) {
     if let Some(h) = heights(&wall.edit, wall.back) {
-        wall.fields.floor = NumberField::new(h.floor_h, MAP_VALUES);
-        wall.fields.ceiling = NumberField::new(h.ceil_h, MAP_VALUES);
+        wall.fields[WallField::Floor].reset(h.floor_h);
+        wall.fields[WallField::Ceiling].reset(h.ceil_h);
     }
 }
 
 fn show_offsets(wall: &mut WallDraft) {
     let side = offset_side(&wall.edit, wall.selected_slot);
-    wall.fields.offset_x = NumberField::new(side.x_offset, MAP_VALUES);
-    wall.fields.offset_y = NumberField::new(side.y_offset, MAP_VALUES);
+    wall.fields[WallField::OffsetX].reset(side.x_offset);
+    wall.fields[WallField::OffsetY].reset(side.y_offset);
 }
 
 fn scroll_to_selected(wall: &mut WallDraft) {
@@ -518,12 +516,11 @@ fn draft_bands(
 mod tests {
     use super::*;
     use crate::dialogs::tests::{Fixture, one_sided_line, x_offset};
-    use crate::dialogs::wall::Message as WallMessage;
     use crate::dialogs::{DialogRequest, Message};
 
     fn write_offset(fixture: &mut Fixture, value: i32) {
         fixture.type_offset(value);
-        fixture.send(Message::from(WallMessage::Submit));
+        fixture.submit_offset();
     }
 
     #[test]

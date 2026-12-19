@@ -1,12 +1,7 @@
 use std::mem;
 use std::ops::RangeInclusive;
 
-use iced::Element;
-use iced::alignment::Vertical;
-use iced::widget::{self, Row, TextInput, Widget as _};
-
-use crate::metrics::{FIELD_PADDING, NUMBER_FIELD_WIDTH, STEP_BUTTON_WIDTH, STEPPER_SPACING};
-use crate::widgets::Button;
+use iced::widget;
 
 const HISTORY_LIMIT: usize = 100;
 
@@ -18,6 +13,14 @@ pub enum DraftKey {
     Step(i32),
 }
 
+/// What a `NumberInput` publishes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NumberEvent {
+    Input(String),
+    Step(i32),
+    Submit,
+}
+
 pub struct Draft {
     text: String,
     baseline: String,
@@ -26,6 +29,7 @@ pub struct Draft {
 }
 
 pub struct NumberField {
+    id: widget::Id,
     text: String,
     value: i32,
     range: RangeInclusive<i32>,
@@ -92,6 +96,7 @@ impl NumberField {
         assert!(!range.is_empty(), "number field needs an ordered range");
         let value = value.clamp(*range.start(), *range.end());
         Self {
+            id: widget::Id::unique(),
             text: value.to_string(),
             value,
             range,
@@ -99,10 +104,45 @@ impl NumberField {
         }
     }
 
-    pub fn input(&mut self, text: String) {
-        self.text = text;
-        if let Some(typed) = self.typed().filter(|typed| self.range.contains(typed)) {
-            self.set_value(typed);
+    /// The id its text input takes, for focus and for routing keys to it.
+    pub fn id(&self) -> &widget::Id {
+        &self.id
+    }
+
+    /// Show `value` with no history, keeping the id so a focused input stays this field's.
+    pub fn reset(&mut self, value: i32) {
+        self.value = value.clamp(*self.range.start(), *self.range.end());
+        self.text = self.value.to_string();
+        self.undo.clear();
+    }
+
+    /// Typed text moves the value only while it is a number in range; a step or a submit clamps it.
+    pub fn update(&mut self, event: NumberEvent) {
+        match event {
+            NumberEvent::Input(text) => {
+                self.text = text;
+                if let Some(typed) = self.typed().filter(|typed| self.range.contains(typed)) {
+                    self.set_value(typed);
+                }
+            }
+            NumberEvent::Step(delta) => {
+                self.step(delta);
+            }
+            NumberEvent::Submit => {
+                self.commit();
+            }
+        }
+    }
+
+    /// Whether the key changed the field; it has no redo.
+    pub fn key(&mut self, key: DraftKey) -> bool {
+        match key {
+            DraftKey::Undo => self.undo(),
+            DraftKey::Redo => false,
+            DraftKey::Step(delta) => {
+                self.step(delta);
+                true
+            }
         }
     }
 
@@ -115,7 +155,23 @@ impl NumberField {
         self.apply(self.typed().unwrap_or(self.value))
     }
 
-    pub fn undo(&mut self) -> bool {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn value(&self) -> i32 {
+        self.value
+    }
+
+    pub(crate) fn can_decrease(&self) -> bool {
+        self.typed().unwrap_or(self.value) > *self.range.start()
+    }
+
+    pub(crate) fn can_increase(&self) -> bool {
+        self.typed().unwrap_or(self.value) < *self.range.end()
+    }
+
+    fn undo(&mut self) -> bool {
         if self.text != self.value.to_string() {
             self.text = self.value.to_string();
             return true;
@@ -126,22 +182,6 @@ impl NumberField {
         self.value = previous;
         self.text = previous.to_string();
         true
-    }
-
-    pub fn text(&self) -> &str {
-        &self.text
-    }
-
-    pub fn value(&self) -> i32 {
-        self.value
-    }
-
-    fn can_decrease(&self) -> bool {
-        self.typed().unwrap_or(self.value) > *self.range.start()
-    }
-
-    fn can_increase(&self) -> bool {
-        self.typed().unwrap_or(self.value) < *self.range.end()
     }
 
     fn typed(&self) -> Option<i32> {
@@ -166,37 +206,6 @@ impl NumberField {
     }
 }
 
-pub fn number_field<'a, M: Clone + 'a>(
-    id: widget::Id,
-    field: &'a NumberField,
-    on_input: impl Fn(String) -> M + 'a,
-    on_step: impl Fn(i32) -> M + 'a,
-    on_submit: M,
-) -> Element<'a, M> {
-    let decrease = field.can_decrease().then(|| on_step(-1));
-    let increase = field.can_increase().then(|| on_step(1));
-    Row::with_children([
-        Button::new("\u{2212}")
-            .width(STEP_BUTTON_WIDTH)
-            .on_press_maybe(decrease)
-            .boxed(),
-        TextInput::new("", field.text())
-            .id(id)
-            .padding(FIELD_PADDING)
-            .on_input(on_input)
-            .on_submit(on_submit)
-            .boxed(),
-        Button::new("+")
-            .width(STEP_BUTTON_WIDTH)
-            .on_press_maybe(increase)
-            .boxed(),
-    ])
-    .spacing(STEPPER_SPACING)
-    .align_y(Vertical::Center)
-    .width(NUMBER_FIELD_WIDTH)
-    .boxed()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,16 +213,34 @@ mod tests {
     #[test]
     fn typing_stepping_undo_and_bounds() {
         let mut field = NumberField::new(6, 3..=32);
-        field.input("1".into());
-        field.input("12".into());
+        field.update(NumberEvent::Input("1".into()));
+        field.update(NumberEvent::Input("12".into()));
         assert_eq!(field.commit(), 12);
         assert_eq!(field.step(100), 32);
         assert_eq!(field.step(-100), 3);
-        field.input("x".into());
-        assert_eq!(field.commit(), 3);
-        assert_eq!(field.text(), "3");
-        assert!(field.undo());
+        field.update(NumberEvent::Input("x".into()));
+        field.update(NumberEvent::Submit);
+        assert_eq!((field.value(), field.text()), (3, "3"));
+        assert!(field.key(DraftKey::Undo));
         assert_eq!(field.text(), "32");
+        assert!(!field.key(DraftKey::Redo));
+        assert!(field.key(DraftKey::Step(-1)));
+        assert_eq!(field.value(), 31);
+    }
+
+    #[test]
+    fn reset_keeps_the_id_and_drops_history() {
+        let mut field = NumberField::new(6, 3..=32);
+        let id = field.id().clone();
+        field.step(1);
+        field.update(NumberEvent::Input("x".into()));
+        field.reset(99);
+        assert_eq!((field.value(), field.text()), (32, "32"));
+        assert_eq!(field.id(), &id);
+        assert!(
+            !field.key(DraftKey::Undo),
+            "a reset field has nothing to undo"
+        );
     }
 
     #[test]
@@ -254,10 +281,10 @@ mod tests {
     fn steppers_follow_typed_text_beyond_the_bounds() {
         let mut field = NumberField::new(6, 3..=32);
         assert!(field.can_decrease() && field.can_increase());
-        field.input("99".into());
+        field.update(NumberEvent::Input("99".into()));
         assert_eq!(field.value(), 6);
         assert!(field.can_decrease() && !field.can_increase());
-        field.input("x".into());
+        field.update(NumberEvent::Input("x".into()));
         assert!(field.can_decrease() && field.can_increase());
     }
 }

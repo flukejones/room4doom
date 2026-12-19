@@ -28,6 +28,8 @@ pub(crate) struct RemapRow {
     pub(crate) from: String,
     pub(crate) label: String,
     pub(crate) to: Draft,
+    /// The `to` input's id.
+    pub(crate) id: widget::Id,
 }
 
 pub(crate) struct RemapDraft {
@@ -49,7 +51,7 @@ impl RemapDraft {
             rows: Vec::new(),
             status: String::new(),
         };
-        actions::kind_changed(&mut remap, session, editor, RemapKind::Thing);
+        actions::rebuild_rows(&mut remap, session, editor);
         remap
     }
 }
@@ -77,7 +79,10 @@ impl Form for RemapDraft {
         };
         let editor = &mut cx.map.editor;
         match message {
-            Message::Kind(kind) => actions::kind_changed(self, cx.session, editor, kind),
+            Message::Kind(kind) => {
+                self.kind = kind;
+                actions::rebuild_rows(self, cx.session, editor);
+            }
             Message::To(row, text) => {
                 if let Some(row) = self.rows.get_mut(row) {
                     row.to.edit(text);
@@ -91,13 +96,9 @@ impl Form for RemapDraft {
     }
 
     fn text_draft(&mut self, id: &widget::Id) -> Option<&mut Draft> {
-        let row = (0..self.rows.len()).find(|index| row_id(*index) == *id)?;
-        Some(&mut self.rows[row].to)
+        let row = self.rows.iter_mut().find(|row| row.id == *id)?;
+        Some(&mut row.to)
     }
-}
-
-fn row_id(index: usize) -> widget::Id {
-    widget::Id::from(format!("dialog-remap-{index}"))
 }
 
 fn view(remap: &RemapDraft) -> Element<'_, DialogMessage> {
@@ -109,7 +110,7 @@ fn view(remap: &RemapDraft) -> Element<'_, DialogMessage> {
     rows.push(Field::new("Kind", kind.boxed()).boxed());
     rows.extend(remap.rows.iter().enumerate().map(|(index, row)| {
         let to = TextInput::new("", row.to.text())
-            .id(row_id(index))
+            .id(row.id.clone())
             .padding(FIELD_PADDING)
             .on_input(move |text| DialogMessage::from(Message::To(index, text)));
         Field::new(row.label.as_str(), to.boxed()).boxed()
@@ -143,16 +144,21 @@ mod tests {
         let map = fixture.map.editor.map.as_mut().expect("E1M1 is open");
         let line = map.lines.keys().next().expect("E1M1 has lines");
         map.lines[line].front.middle_tex = texture("NOTATEX1");
+        let mut remap = RemapDraft::open(&mut fixture.session, &fixture.map.editor);
+        remap.kind = RemapKind::Texture;
+        actions::rebuild_rows(&mut remap, &mut fixture.session, &fixture.map.editor);
+        let unknown: Vec<&str> = remap.rows.iter().map(|row| row.from.as_str()).collect();
+        assert_eq!(
+            unknown,
+            ["NOTATEX1"],
+            "the texture the WADs lack is the only row"
+        );
         fixture.open(DialogRequest::Remap);
         fixture.send(DialogMessage::from(Message::Kind(RemapKind::Texture)));
-        let (listed, rows) = fixture.simulate(SIZE, |mut ui| {
-            (
-                ui.find("NOTATEX1").is_ok(),
-                [row_id(0), row_id(1)].map(|id| ui.find(id).is_ok()),
-            )
-        });
-        assert!(listed, "a texture the WADs lack is listed");
-        assert_eq!(rows, [true, false], "it is the only row");
+        assert!(
+            fixture.laid_out(SIZE, "NOTATEX1"),
+            "the dialog lists the texture"
+        );
 
         fixture.send(DialogMessage::from(Message::To(0, "STARG3".to_owned())));
         fixture.send(DialogMessage::from(Message::Apply));

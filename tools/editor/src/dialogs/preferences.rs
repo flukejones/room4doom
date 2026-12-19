@@ -2,6 +2,7 @@
 
 pub(crate) mod actions;
 
+use std::ops::{Index, IndexMut};
 use std::rc::Rc;
 
 use editor_core::NodesFormat;
@@ -136,15 +137,7 @@ pub(crate) enum Message {
     Gradient(SectorGradient),
 }
 
-pub(crate) struct PrefsTexts {
-    engine: Draft,
-    iwad: Draft,
-    hover_delay: Draft,
-    min_width: Draft,
-    min_height: Draft,
-    max_width: Draft,
-    max_height: Draft,
-}
+pub(crate) struct PrefsTexts([Draft; 7]);
 
 pub(crate) struct PreferencesDraft {
     pub(crate) tab: PreferencesTab,
@@ -184,6 +177,13 @@ impl PrefsField {
         TEXTS.into_iter().find(|field| field.id() == *id)
     }
 
+    fn index(self) -> usize {
+        TEXTS
+            .iter()
+            .position(|field| *field == self)
+            .expect("TEXTS lists every field")
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Engine => "Engine",
@@ -197,29 +197,17 @@ impl PrefsField {
     }
 }
 
-impl PrefsTexts {
-    fn get(&self, field: PrefsField) -> &Draft {
-        match field {
-            PrefsField::Engine => &self.engine,
-            PrefsField::Iwad => &self.iwad,
-            PrefsField::HoverDelay => &self.hover_delay,
-            PrefsField::PreviewMinWidth => &self.min_width,
-            PrefsField::PreviewMinHeight => &self.min_height,
-            PrefsField::PreviewMaxWidth => &self.max_width,
-            PrefsField::PreviewMaxHeight => &self.max_height,
-        }
-    }
+impl Index<PrefsField> for PrefsTexts {
+    type Output = Draft;
 
-    fn get_mut(&mut self, field: PrefsField) -> &mut Draft {
-        match field {
-            PrefsField::Engine => &mut self.engine,
-            PrefsField::Iwad => &mut self.iwad,
-            PrefsField::HoverDelay => &mut self.hover_delay,
-            PrefsField::PreviewMinWidth => &mut self.min_width,
-            PrefsField::PreviewMinHeight => &mut self.min_height,
-            PrefsField::PreviewMaxWidth => &mut self.max_width,
-            PrefsField::PreviewMaxHeight => &mut self.max_height,
-        }
+    fn index(&self, field: PrefsField) -> &Draft {
+        &self.0[field.index()]
+    }
+}
+
+impl IndexMut<PrefsField> for PrefsTexts {
+    fn index_mut(&mut self, field: PrefsField) -> &mut Draft {
+        &mut self.0[field.index()]
     }
 }
 
@@ -268,7 +256,7 @@ impl Form for PreferencesDraft {
     }
 
     fn text_draft(&mut self, id: &widget::Id) -> Option<&mut Draft> {
-        PrefsField::from_id(id).map(|field| self.texts.get_mut(field))
+        PrefsField::from_id(id).map(|field| &mut self.texts[field])
     }
 
     fn picked(&mut self, field: PathField, path: String) {
@@ -277,7 +265,7 @@ impl Form for PreferencesDraft {
             PathField::Iwad => PrefsField::Iwad,
             PathField::ProjectIwad => return,
         };
-        self.texts.get_mut(field).edit(path);
+        self.texts[field].edit(path);
     }
 
     fn outlives_document(&self) -> bool {
@@ -313,7 +301,7 @@ fn view(draft: &PreferencesDraft) -> Element<'_, DialogMessage> {
 
 fn settings(draft: &PreferencesDraft) -> Element<'_, DialogMessage> {
     let wall_preview = WALL_PREVIEW.map(|field| {
-        let input = TextInput::new("", draft.texts.get(field).text())
+        let input = TextInput::new("", draft.texts[field].text())
             .id(field.id())
             .padding(FIELD_PADDING)
             .on_input(move |text| DialogMessage::from(Message::Text(field, text)));
@@ -334,7 +322,7 @@ fn behaviour(draft: &PreferencesDraft) -> Element<'_, DialogMessage> {
         (PrefsField::Iwad, PathField::Iwad),
     ]
     .map(|(field, path)| {
-        let input = TextInput::new("", draft.texts.get(field).text())
+        let input = TextInput::new("", draft.texts[field].text())
             .id(field.id())
             .padding(FIELD_PADDING)
             .on_input(move |text| DialogMessage::from(Message::Text(field, text)));
@@ -346,7 +334,7 @@ fn behaviour(draft: &PreferencesDraft) -> Element<'_, DialogMessage> {
     });
     let light_anim =
         toggler(draft.light_anim).on_toggle(|on| DialogMessage::from(Message::LightAnim(on)));
-    let hover_delay = TextInput::new("", draft.texts.get(PrefsField::HoverDelay).text())
+    let hover_delay = TextInput::new("", draft.texts[PrefsField::HoverDelay].text())
         .id(PrefsField::HoverDelay.id())
         .padding(FIELD_PADDING)
         .on_input(|text| DialogMessage::from(Message::Text(PrefsField::HoverDelay, text)));

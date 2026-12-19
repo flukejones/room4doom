@@ -176,8 +176,8 @@ fn render(sector: &mut SectorDraft, session: &Session) {
 
 fn show_heights(sector: &mut SectorDraft) {
     let draft = &sector.edit.sector;
-    sector.floor_h = NumberField::new(draft.floor_height, MAP_VALUES);
-    sector.ceil_h = NumberField::new(draft.ceil_height, MAP_VALUES);
+    sector.floor_h.reset(draft.floor_height);
+    sector.ceil_h.reset(draft.ceil_height);
 }
 
 fn scroll_to_selected(sector: &mut SectorDraft) {

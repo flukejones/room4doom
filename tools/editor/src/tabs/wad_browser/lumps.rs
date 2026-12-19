@@ -13,7 +13,7 @@ use ui_common::widgets::{List, ListRow};
 use wad::WadData;
 
 use super::preview::Content;
-use super::{FILTER_FIELD, LUMP_LIST, LoadedWad, MapSource, Message, WadTab};
+use super::{FILTER_FIELD, LoadedWad, MapSource, Message, WadTab};
 use crate::app::action::Action;
 use crate::assets::EditorAssets;
 use crate::gfx::GfxCache;
@@ -191,7 +191,6 @@ impl WadTab {
                 .on_press(Message::Lump(index))
                 .boxed()
         })
-        .id(LUMP_LIST)
         .reveal(self.selected_row())
         .boxed();
         Column::with_children([filter, kind, list])

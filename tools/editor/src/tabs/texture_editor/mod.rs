@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use editor_core::{AnimDef, Name8, PatchPlacement};
 use iced::widget;
 use iced::widget::image::Handle;
-use ui_common::draft::{Draft, DraftKey, NumberField};
+use ui_common::draft::{Draft, DraftKey, NumberEvent, NumberField};
 
 use crate::app::action::Action;
 use crate::app::commands::AppCommand;
@@ -31,7 +31,6 @@ const TEXTURE_SIZES: RangeInclusive<i32> = 1..=4096;
 // TEXTURE lumps store patch origins as 16-bit values.
 const PATCH_OFFSETS: RangeInclusive<i32> = -32768..=32767;
 const PATCH_NAME_FIELD: widget::Id = widget::Id::new("texture-patch-name");
-const TEXTURE_LIST: widget::Id = widget::Id::new("texture-list");
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum EditAction {
@@ -66,9 +65,7 @@ pub(crate) enum Message {
     Save,
     Edit(EditAction),
     Colormap(Option<usize>),
-    Number(Field, String),
-    Step(Field, i32),
-    Submit(Field),
+    Number(Field, NumberEvent),
     PatchNameInput(String),
     PatchNameSubmit,
     AddPatch,
@@ -141,15 +138,6 @@ pub(crate) struct TextureTab {
 }
 
 impl Field {
-    pub(crate) fn id(self) -> widget::Id {
-        match self {
-            Self::Width => widget::Id::new("texture-width"),
-            Self::Height => widget::Id::new("texture-height"),
-            Self::PatchX(index) => widget::Id::from(format!("texture-patch-x-{index}")),
-            Self::PatchY(index) => widget::Id::from(format!("texture-patch-y-{index}")),
-        }
-    }
-
     fn range(self) -> RangeInclusive<i32> {
         match self {
             Self::Width | Self::Height => TEXTURE_SIZES,
@@ -163,8 +151,7 @@ impl Message {
     fn commits_fields(&self) -> bool {
         !matches!(
             self,
-            Self::Number(..)
-                | Self::Step(..)
+            Self::Number(_, NumberEvent::Input(_) | NumberEvent::Step(_))
                 | Self::Draft { .. }
                 | Self::PatchNameInput(_)
                 | Self::PreviewDrag(_)
@@ -270,15 +257,17 @@ impl TextureTab {
             Message::Save => return Action::Command(AppCommand::Save),
             Message::Edit(action) => self.edit_action(session, action),
             Message::Colormap(level) => self.colormap = level,
-            Message::Number(field, text) => {
-                if let Some(draft) = self.numbers.get_mut(&field) {
-                    draft.field.input(text);
-                }
+            Message::Number(field, NumberEvent::Step(delta)) => {
+                self.step_number(session, field, delta);
             }
-            Message::Step(field, delta) => self.step_number(session, field, delta),
-            Message::Submit(field) => {
+            Message::Number(field, NumberEvent::Submit) => {
                 self.commit_number(session, field);
                 return Action::Unfocus;
+            }
+            Message::Number(field, input @ NumberEvent::Input(_)) => {
+                if let Some(draft) = self.numbers.get_mut(&field) {
+                    draft.field.update(input);
+                }
             }
             Message::PatchNameInput(text) => self.patch_name.edit(text),
             Message::PatchNameSubmit => {
@@ -356,20 +345,18 @@ impl TextureTab {
         let Some(field) = self.field(id) else {
             return;
         };
-        match key {
-            DraftKey::Undo => {
-                if let Some(draft) = self.numbers.get_mut(&field) {
-                    draft.field.undo();
-                }
-            }
-            DraftKey::Redo => {}
-            DraftKey::Step(delta) => self.step_number(session, field, delta),
+        if let DraftKey::Step(delta) = key {
+            self.step_number(session, field, delta);
+        } else if let Some(draft) = self.numbers.get_mut(&field) {
+            draft.field.key(key);
         }
     }
 
     /// The number field a focused widget id names.
     fn field(&self, id: &widget::Id) -> Option<Field> {
-        self.numbers.keys().copied().find(|field| field.id() == *id)
+        self.numbers
+            .iter()
+            .find_map(|(field, draft)| (draft.field.id() == id).then_some(*field))
     }
 
     /// Align the field drafts and the preview with the texture they show.
@@ -406,7 +393,8 @@ impl TextureTab {
                 Entry::Occupied(mut slot) => {
                     let draft = slot.get_mut();
                     if draft.model != value && !draft.pending() {
-                        *draft = NumberDraft::new(value, field);
+                        draft.model = value;
+                        draft.field.reset(value);
                     }
                 }
             }

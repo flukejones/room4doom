@@ -487,9 +487,7 @@ impl Dialogs {
             Draft::undo
         };
         if let Some(field) = form.number_field(id) {
-            if key == DraftKey::Undo {
-                field.undo();
-            }
+            field.key(key);
         } else if form.text_draft(id).is_some_and(walk) {
             form.refilter(session);
         }
@@ -601,6 +599,7 @@ fn open_form(request: DialogRequest, cx: &mut Cx<'_>) -> Option<Box<dyn Form>> {
 pub(crate) mod tests {
     use editor_core::{ArenaKey as _, LineKey, import_wad_map};
     use iced_test::Simulator;
+    use ui_common::draft::NumberEvent;
     use ui_common::window::app_settings;
     use wad::WadData;
 
@@ -698,9 +697,17 @@ pub(crate) mod tests {
 
         /// Type `value` into the wall editor's X offset without committing it.
         pub(super) fn type_offset(&mut self, value: i32) {
-            self.send(Message::from(wall::Message::Input(
+            self.send(Message::from(wall::Message::Field(
                 WallField::OffsetX,
-                value.to_string(),
+                NumberEvent::Input(value.to_string()),
+            )));
+        }
+
+        /// Commit what the wall editor's fields hold.
+        pub(super) fn submit_offset(&mut self) {
+            self.send(Message::from(wall::Message::Field(
+                WallField::OffsetX,
+                NumberEvent::Submit,
             )));
         }
     }
@@ -798,14 +805,14 @@ pub(crate) mod tests {
         let (_, offset, slot) = one_sided_line(&fixture.map.editor);
         fixture.open(DialogRequest::Wall(slot));
         fixture.type_offset(offset + 12);
-        fixture.send(Message::from(wall::Message::Submit));
+        fixture.submit_offset();
 
         let wad = WadData::new(&test_utils::doom1_wad_path());
         let replacement = import_wad_map(&wad, "E1M2").expect("E1M2 imports from doom1.wad");
         fixture.map.editor.load_map(replacement.clone(), "E1M2");
         fixture.session.reset_map();
         fixture.type_offset(offset + 16);
-        fixture.send(Message::from(wall::Message::Submit));
+        fixture.submit_offset();
         fixture.send(Message::Cancel);
 
         assert_eq!(fixture.map.editor.map.as_ref(), Some(&replacement));

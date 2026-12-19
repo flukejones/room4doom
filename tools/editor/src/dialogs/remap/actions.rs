@@ -1,6 +1,7 @@
 //! Bulk remap: list the values in use, take a replacement per row, apply them as one undo step.
 
 use editor_core::{Name8, SpecialDef};
+use iced::widget;
 use ui_common::draft::Draft;
 
 use super::{RemapDraft, RemapRow};
@@ -26,14 +27,13 @@ fn special_desc(specials: &[SpecialDef], value: i32) -> Option<&str> {
         .map(|s| s.desc.as_str())
 }
 
-/// Special kinds label a row by its description; the row keeps the numeric value for Apply.
-fn rebuild_rows(
+/// List the map's `remap.kind` values the resources lack; a special's row shows its description.
+pub(crate) fn rebuild_rows(
     remap: &mut RemapDraft,
     session: &mut Session,
     editor: &LevelEditorState,
-    kind: RemapKind,
 ) {
-    remap.kind = kind;
+    let kind = remap.kind;
     session.ensure_assets();
     let specials = specials_for(session, kind);
     let unknown = match &editor.map {
@@ -48,18 +48,10 @@ fn rebuild_rows(
                 label: desc.map_or_else(|| from.clone(), str::to_owned),
                 from,
                 to: Draft::new(String::new()),
+                id: widget::Id::unique(),
             }
         })
         .collect();
-}
-
-pub(crate) fn kind_changed(
-    remap: &mut RemapDraft,
-    session: &mut Session,
-    editor: &LevelEditorState,
-    kind: RemapKind,
-) {
-    rebuild_rows(remap, session, editor, kind);
 }
 
 /// A special's description resolves to its numeric value; other text passes through.
@@ -127,6 +119,6 @@ pub(crate) fn apply(
         Some((count, reason)) => format!("changed {changed} fields, {count} skipped ({reason})"),
         None => format!("changed {changed} fields"),
     };
-    rebuild_rows(remap, session, editor, kind);
+    rebuild_rows(remap, session, editor);
     damage
 }

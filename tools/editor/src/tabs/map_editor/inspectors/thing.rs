@@ -40,7 +40,7 @@ pub(super) fn view(tab: &MapTab) -> Option<Element<'_, Message>> {
     let angle = TextInput::new("", tab.document.drafts.text(&owner, FieldKey::ThingAngle))
         .id(FieldKey::ThingAngle.id())
         .padding(FIELD_PADDING)
-        .on_input(|text| FieldKey::ThingAngle.input(text))
+        .on_input(|text| Message::Field(FieldKey::ThingAngle, text))
         .on_submit(Message::Submit);
     let mut rows: Vec<Element<'_, Message>> = vec![
         Field::new("Type", picker.boxed()).boxed(),

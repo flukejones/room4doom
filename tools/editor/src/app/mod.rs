@@ -955,8 +955,8 @@ mod tests {
     use iced::Point;
     use iced::keyboard::key::{Code, Physical};
     use iced::keyboard::{Location, Modifiers};
-    use iced_test::Simulator;
     use iced_test::simulator::click;
+    use iced_test::{Simulator, selector};
     use rbsp::BuildEvent;
     use ui_common::appearance::{CanvasColors, ThemeMode};
     use ui_common::draft::DraftKey;
@@ -1002,7 +1002,7 @@ mod tests {
 
     fn type_tag(app: &mut EditorApp, text: &str) {
         let _ = app.update(Message::Map(map_editor::Message::Inspector(
-            inspectors::Message::LineTag(text.to_owned()),
+            inspectors::Message::Field(inspectors::FieldKey::LineTag, text.to_owned()),
         )));
     }
 
@@ -1792,7 +1792,17 @@ mod tests {
             "left moves 1, shift-up moves 10"
         );
 
-        let field = texture_editor::Field::Width.id();
+        let field = {
+            let view = app.textures.view(&app.session);
+            let mut ui = Simulator::with_size(app_settings(), Size::new(1280., 800.), view);
+            match ui.find(width.to_string()) {
+                Ok(selector::Text::Input {
+                    id: Some(id),
+                    ..
+                }) => id,
+                found => panic!("the Width input shows the texture's width: {found:?}"),
+            }
+        };
         let _ = app.update(Message::TextFocus(Some(field)));
         let _ = app.update(Message::Key(arrow_up(Modifiers::default())));
         assert_eq!(

@@ -17,8 +17,6 @@ use ui_common::metrics::{GAP, SCROLLBAR_SPACING};
 use ui_common::widgets::Section;
 
 use super::MapTab;
-use super::overlays::TrimField;
-use super::toolbar::POLYGON_FIELD;
 use crate::app::action::Action;
 use crate::app::session::Session;
 use crate::defaults::Choice;
@@ -114,16 +112,7 @@ pub(crate) struct Models {
 
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
-    LineSpecial(String),
-    LineTag(String),
-    Side {
-        back: bool,
-        part: SideField,
-        text: String,
-    },
-    Sector(SectorField, String),
-    ThingAngle(String),
-    Draw(DrawField, String),
+    Field(FieldKey, String),
     Submit,
     Draft {
         id: widget::Id,
@@ -205,24 +194,6 @@ impl FieldKey {
             },
         })
     }
-
-    fn input(self, text: String) -> Message {
-        match self {
-            Self::LineSpecial => Message::LineSpecial(text),
-            Self::LineTag => Message::LineTag(text),
-            Self::Side {
-                back,
-                part,
-            } => Message::Side {
-                back,
-                part,
-                text,
-            },
-            Self::Sector(field) => Message::Sector(field, text),
-            Self::ThingAngle => Message::ThingAngle(text),
-            Self::Draw(field) => Message::Draw(field, text),
-        }
-    }
 }
 
 impl Models {
@@ -266,23 +237,7 @@ pub(super) fn update(
     message: Message,
 ) -> Action {
     let damage = match message {
-        Message::LineSpecial(text) => edit(tab, FieldKey::LineSpecial, text),
-        Message::LineTag(text) => edit(tab, FieldKey::LineTag, text),
-        Message::Side {
-            back,
-            part,
-            text,
-        } => edit(
-            tab,
-            FieldKey::Side {
-                back,
-                part,
-            },
-            text,
-        ),
-        Message::Sector(field, text) => edit(tab, FieldKey::Sector(field), text),
-        Message::ThingAngle(text) => edit(tab, FieldKey::ThingAngle, text),
-        Message::Draw(field, text) => edit(tab, FieldKey::Draw(field), text),
+        Message::Field(key, text) => edit(tab, key, text),
         Message::Submit => {
             tab.commit_draft(session, colours);
             return Action::Unfocus;
@@ -349,28 +304,12 @@ fn edit(tab: &mut MapTab, key: FieldKey, text: String) -> Damage {
 
 /// Apply a draft key to the focused field: an inspector draft, the polygon sides or a trim parameter.
 fn history(tab: &mut MapTab, id: &widget::Id, key: DraftKey) -> Damage {
-    if *id == POLYGON_FIELD {
-        match key {
-            DraftKey::Undo => {
-                tab.document.polygon.undo();
-            }
-            DraftKey::Redo => return Damage::None,
-            DraftKey::Step(delta) => {
-                tab.document.polygon.step(delta);
-            }
+    if tab.document.polygon.id() == id {
+        if tab.document.polygon.key(key) {
+            tab.set_polygon();
         }
-        tab.set_polygon();
-    } else if let Some(which) = TrimField::from_id(id) {
-        let field = tab.document.trim_fields.field(which);
-        match key {
-            DraftKey::Undo => {
-                field.undo();
-            }
-            DraftKey::Redo => {}
-            DraftKey::Step(delta) => {
-                field.step(delta);
-            }
-        }
+    } else if let Some(field) = tab.document.trim_fields.focused(id) {
+        field.key(key);
     } else if let Some(field) = FieldKey::from_id(id) {
         match key {
             DraftKey::Undo => tab.document.drafts.undo(&tab.editor, field),

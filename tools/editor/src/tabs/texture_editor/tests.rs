@@ -1,7 +1,7 @@
 use editor_core::PatchPlacement;
 use iced::widget;
 use iced::widget::image::Handle;
-use ui_common::draft::DraftKey;
+use ui_common::draft::{DraftKey, NumberEvent};
 
 use super::{EditAction, Field, Message, TextureTab};
 use crate::app::preferences::EditorPreferences;
@@ -127,13 +127,14 @@ fn a_step_acts_on_its_own_field_alone() {
         "the typed values must change the texture"
     );
 
+    let width_field = tab.numbers[&Field::Width].field.id().clone();
     send(
         &mut tab,
         &mut session,
         [
-            Message::Number(Field::Width, "50".to_owned()),
+            Message::Number(Field::Width, NumberEvent::Input("50".to_owned())),
             Message::Draft {
-                id: Field::Width.id(),
+                id: width_field,
                 key: DraftKey::Step(1),
             },
         ],
@@ -154,12 +155,12 @@ fn a_step_acts_on_its_own_field_alone() {
         &mut tab,
         &mut session,
         [
-            Message::Number(Field::Height, "77".to_owned()),
+            Message::Number(Field::Height, NumberEvent::Input("77".to_owned())),
             Message::Draft {
                 id: widget::Id::new("not-a-texture-field"),
                 key: DraftKey::Step(1),
             },
-            Message::Step(Field::Width, 1),
+            Message::Number(Field::Width, NumberEvent::Step(1)),
         ],
     );
     assert_eq!(

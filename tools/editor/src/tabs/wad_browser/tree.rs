@@ -12,7 +12,7 @@ use ui_common::metrics::GAP;
 use ui_common::widgets::{Button, Icon, List, ListRow};
 
 use super::preview::{Content, Wireframe};
-use super::{MapSource, Message, TREE_LIST, WadTab, lumps};
+use super::{MapSource, Message, WadTab, lumps};
 use crate::app::action::Action;
 use crate::app::session::Session;
 
@@ -174,7 +174,6 @@ impl WadTab {
                 row.leaf().boxed()
             }
         })
-        .id(TREE_LIST)
         .reveal(self.selected_node)
         .boxed();
         Column::with_children([

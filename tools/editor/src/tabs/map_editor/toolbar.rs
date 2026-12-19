@@ -1,13 +1,13 @@
 //! The tool strip: select and draw tool lists, placement tools, render type and view controls.
 
 use iced::alignment::Vertical;
-use iced::widget::{self, Column, PickList, Row, Scrollable, Text, Widget as _, pick_list, text};
+use iced::widget::{Column, PickList, Row, Scrollable, Text, Widget as _, pick_list, text};
 use iced::{Border, Length, Theme};
 use ui_common::Element;
 use ui_common::appearance::CanvasColors;
-use ui_common::draft::number_field;
+use ui_common::draft::NumberEvent;
 use ui_common::metrics::{ACTIVE_TOOL_BORDER, CONTROL_PADDING, GAP, SCROLLBAR_SPACING};
-use ui_common::widgets::{Button, Icon, Panel};
+use ui_common::widgets::{Button, Icon, NumberInput, Panel};
 
 use super::{MapCommand, MapTab, Message as MapMessage};
 use crate::app::action::Action;
@@ -18,15 +18,12 @@ use crate::level_editor::state::SectorFill;
 use crate::level_editor::tool::{DrawShape, Tool};
 use crate::render::camera3d::Projection;
 
-pub(super) const POLYGON_FIELD: widget::Id = widget::Id::new("map-polygon-sides");
 const VERTICAL_WIDTH: f32 = 176.;
 const PLACE_TOOLS: [(Tool, Icon); 2] = [(Tool::Thing, Icon::Plus), (Tool::Sector, Icon::Box)];
 
 #[derive(Clone, Debug)]
 pub(crate) enum Message {
-    Polygon(String),
-    PolygonStep(i32),
-    PolygonSubmit,
+    Polygon(NumberEvent),
     TestBsp,
 }
 
@@ -37,18 +34,8 @@ pub(super) fn update(
     message: Message,
 ) -> Action {
     match message {
-        Message::Polygon(text) => {
-            tab.document.polygon.input(text);
-            tab.set_polygon();
-            Action::None
-        }
-        Message::PolygonStep(delta) => {
-            tab.document.polygon.step(delta);
-            tab.set_polygon();
-            Action::None
-        }
-        Message::PolygonSubmit => {
-            tab.document.polygon.commit();
+        Message::Polygon(event) => {
+            tab.document.polygon.update(event);
             tab.set_polygon();
             Action::None
         }
@@ -109,13 +96,10 @@ pub(super) fn view<'a>(tab: &'a MapTab, session: &Session) -> Element<'a, MapMes
         tool_group(&Tool::DRAW, Tool::Draw(tab.last_shape), current),
     ];
     if current == Tool::Draw(DrawShape::Ngon) {
-        edit.push(number_field(
-            POLYGON_FIELD,
-            &tab.document.polygon,
-            |text| MapMessage::Toolbar(Message::Polygon(text)),
-            |delta| MapMessage::Toolbar(Message::PolygonStep(delta)),
-            MapMessage::Toolbar(Message::PolygonSubmit),
-        ));
+        let sides = NumberInput::new(&tab.document.polygon, |event| {
+            MapMessage::Toolbar(Message::Polygon(event))
+        });
+        edit.push(sides.boxed());
     }
     edit.extend(PLACE_TOOLS.map(|(kind, glyph)| {
         Button::tool(kind.to_string(), kind == current)

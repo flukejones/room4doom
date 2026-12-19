@@ -75,7 +75,7 @@ pub(crate) enum Message {
     DismissContext,
     Inspector(inspectors::Message),
     Toolbar(toolbar::Message),
-    HoverCard(overlays::Message),
+    Overlay(overlays::Message),
 }
 
 pub(crate) struct MapTab {
@@ -239,7 +239,7 @@ impl MapTab {
             }
             Message::Inspector(message) => inspectors::update(self, session, colours, message),
             Message::Toolbar(message) => toolbar::update(self, session, colours, message),
-            Message::HoverCard(message) => overlays::update(self, session, colours, message),
+            Message::Overlay(message) => overlays::update(self, session, colours, message),
         };
         self.document.drafts.sync(&self.editor);
         action
@@ -467,7 +467,7 @@ mod tests {
     use iced::widget::shader::{self, Program as _};
     use iced::{Event, Rectangle, Size, event, keyboard, mouse};
     use iced_test::Simulator;
-    use ui_common::draft::DraftKey;
+    use ui_common::draft::{DraftKey, NumberEvent};
     use ui_common::window::app_settings;
     use wad::WadData;
 
@@ -500,7 +500,7 @@ mod tests {
     }
 
     fn type_tag(tab: &mut MapTab, session: &mut Session, text: &str) {
-        let edit = inspectors::Message::LineTag(text.to_owned());
+        let edit = inspectors::Message::Field(FieldKey::LineTag, text.to_owned());
         send(tab, session, Message::Inspector(edit));
     }
 
@@ -645,11 +645,7 @@ mod tests {
             back: false,
             part: SideField::X,
         };
-        let edit = inspectors::Message::Side {
-            back: false,
-            part: SideField::X,
-            text: "9".to_owned(),
-        };
+        let edit = inspectors::Message::Field(front_x, "9".to_owned());
         send(&mut tab, &mut session, Message::Inspector(edit));
         let owner = Owner::Lines(vec![line]);
         let undo = |tab: &mut MapTab, session: &mut Session, id| {
@@ -686,7 +682,7 @@ mod tests {
         let mut tab = MapTab::new(LevelEditorState::new());
         let mut session = Session::new(None, EditorPreferences::default());
         send(&mut tab, &mut session, Message::Viewport([1280., 800.]));
-        let sides = toolbar::Message::Polygon("7".to_owned());
+        let sides = toolbar::Message::Polygon(NumberEvent::Input("7".to_owned()));
         send(&mut tab, &mut session, Message::Toolbar(sides));
         assert_eq!(tab.editor.ngon_sides, 7);
 
