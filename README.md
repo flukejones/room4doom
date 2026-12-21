@@ -14,6 +14,17 @@ Key features:
 - Complete demo compatibility with OG Doom (no longtics yet)
 - FixedPoint can be 32 bit or 2 types of 64bit (48.16, or 32.32)
 
+## Screenshots
+
+**Comparison: room4doom vs DOS 486DX2**
+
+![](./docs/comparison/room4doom.png)
+![](./docs/comparison/doom-486.png)
+
+**Widescreen double-res**
+
+![](./docs/comparison/widescreen-double-res.png)
+
 ## What's missing?
 
 - [ ] Bunny screen
@@ -199,17 +210,6 @@ The magnificance of rust/cargo being able to produce a static website full of co
 means that I try to maintain docs somewhat at [https://flukejones.gitlab.io/room4doom/room4doom/index.html](https://flukejones.gitlab.io/room4doom/room4doom/index.html).
 Browsing [wad](https://flukejones.gitlab.io/room4doom/wad/index.html) is a good example of what I would like
 to achieve here.
-
-## Screenshots
-
-**Comparison: room4doom vs DOS 486DX2**
-
-![](./misc/compare/room4doom.png)
-![](./misc/compare/doom-486.png)
-
-**Widescreen double-res**
-
-![](./misc/compare/widescreen-double-res.png)
 
 # License change
 
